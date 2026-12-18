@@ -1,0 +1,14 @@
+{
+  "name": "amalgam",
+  "version": "1.0.0",
+  "description": "Browser-native manga reader/downloader — HakuNeko connectors + manga-tui reading UX + Suwayomi server shape + komf metadata, tunneled over Pulsar/WISP",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=16"
+  },
+  "license": "MIT",
+  "private": true
+}
