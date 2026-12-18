@@ -20,7 +20,7 @@ const DEFAULTS = {
   wispUrl: 'wss://truffled.lol/wisp/',
   customSites: [],   // {id, name, base}
   fit: 'width', mode: 'strip', dir: 'ltr',
-  lastSource: 'mangatown',
+  lastSource: 'mangadex',
   chapterOrder: 'desc', // desc = newest to oldest
 };
 
@@ -35,11 +35,11 @@ function loadSettings() {
   try { Object.assign(S.settings, JSON.parse(localStorage.getItem('amalgam') || '{}')); } catch (_) {}
   const stored = S.settings;
   S.settings = Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), stored);
-  // Migrate settings saved by the old server-backed version and make MangaTown
-  // the initial source once for existing installations as well as new ones.
+  // Migrate server settings and restore MangaDex as the default search source;
+  // MangaTown stays first in the source picker for quick access.
   if (S.settings.backend === 'server') S.settings.backend = 'auto';
-  if (!stored.sourceOrderVersion && S.settings.lastSource === 'mangadex') S.settings.lastSource = 'mangatown';
-  S.settings.sourceOrderVersion = 1;
+  if ((Number(stored.sourceOrderVersion) || 0) < 3 && stored.lastSource === 'mangatown') S.settings.lastSource = 'mangadex';
+  S.settings.sourceOrderVersion = 3;
   if (!['asc', 'desc'].includes(S.settings.chapterOrder)) S.settings.chapterOrder = 'desc';
   if (!Array.isArray(S.settings.customSites)) S.settings.customSites = [];
 }
