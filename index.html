@@ -1,47 +1,53 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-mode="manga">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Amalgam</title>
-  <link rel="stylesheet" href="./app.css">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Search manga, read chapters, and keep your reading history with b-manga.">
+  <meta property="og:site_name" content="b-manga">
+  <meta property="og:title" content="b-manga — manga search & reading">
+  <title>b-manga — manga search & reading</title>
+  <link rel="preload" as="font" type="font/woff2" href="./assets/fonts/manrope-latin.woff2" crossorigin>
+  <link rel="preload" as="font" type="font/woff2" href="./assets/fonts/nunito-sans-latin.woff2" crossorigin>
+  <link rel="stylesheet" href="./assets/app/styles.css">
+  <link rel="modulepreload" href="./assets/m3svelte.js">
 </head>
-<body>
-  <div id="app">
-    <aside id="side">
-      <div id="brand">AMALGAM</div>
-      <nav>
-        <a href="#/search" data-nav="search">Search</a>
-        <a href="#/library" data-nav="library">Library</a>
-        <a href="#/downloads" data-nav="downloads">Downloads</a>
-        <a href="#/settings" data-nav="settings">Settings</a>
-      </nav>
-      <div id="netline" title="active network backends (per host)">net: …</div>
-    </aside>
-    <main id="main"></main>
-  </div>
+<body data-mode="manga">
+  <header class="z-header" id="z-header">
+    <div class="z-header-inner">
+      <a class="bm-brand" href="#/search" aria-label="b-manga home">b-manga</a>
+      <div class="z-search" id="top-search-wrap">
+        <div class="z-search-field" id="top-search-field"></div>
+        <div id="top-search-dropdown" class="z-qsearch" hidden></div>
+      </div>
+      <div class="z-header-actions" aria-label="Reading history">
+        <span id="reading-nav"></span>
+        <span id="settings-nav"></span>
+        <span id="history-import-button"></span>
+        <span id="history-export-button"></span>
+        <input id="history-import" type="file" accept="application/json,.json" hidden aria-label="Import reading history">
+      </div>
+    </div>
+  </header>
+  <main class="z-main" id="main" aria-live="polite"></main>
 
-  <div id="reader" hidden>
+  <section id="reader" hidden aria-label="Manga reader">
     <div id="reader-top">
-      <button id="r-close" title="close (Esc)">close</button>
+      <span id="r-close"></span>
       <div id="r-title"></div>
       <div id="r-tools">
-        <select id="r-fit" title="fit mode">
-          <option value="width">fit width</option>
-          <option value="height">fit height</option>
-          <option value="original">original</option>
+        <select id="r-fit" aria-label="Image fit">
+          <option value="width">Fit width</option><option value="height">Fit height</option><option value="original">Original</option>
         </select>
-        <button id="r-mode" title="single page / long strip">strip: off</button>
-        <button id="r-dir" title="reading direction">ltr</button>
-        <button id="r-prev" title="previous chapter">‹ prev ch</button>
-        <button id="r-next" title="next chapter">next ch ›</button>
+        <span id="r-mode"></span><span id="r-dir"></span><span id="r-prev"></span><span id="r-next"></span>
       </div>
     </div>
     <div id="reader-body"><div id="r-pages"></div></div>
     <div id="reader-bottom"><span id="r-count"></span></div>
-  </div>
-
-  <div id="toast"></div>
+  </section>
+  <div id="b-manga-snackbar-host" aria-live="polite"></div>
   <script type="module" src="./app.js"></script>
 </body>
 </html>
