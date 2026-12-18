@@ -4,12 +4,11 @@
 // All source requests use browser fetch with Pulsar/WISP tunnel fallbacks.
 
 import Net from './net.js';
-import { sources, getEngine, search as srcSearch, details as srcDetails, pages as srcPages, metaLookup } from './connectors.js';
+import { sources, search as srcSearch, details as srcDetails, pages as srcPages, metaLookup } from './connectors.js';
 import { makeZip, saveBlob } from './zip.js';
-import { M3, createScope, escapeHtml, rawSnippet } from './m3-ui.js';
+import { createScope, showSnackbar } from './m3-ui.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
-const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 // ------------------------------------------------------------------ state ----
@@ -36,8 +35,6 @@ const S = {
 let viewScope = createScope();
 let headerScope = createScope();
 let searchCardScope = null;
-let routeVersion = 0;
-let autocompleteTimer = 0;
 let progressSaveTimer = 0;
 
 function loadSettings() {
@@ -56,14 +53,7 @@ function loadSettings() {
 function saveSettings() { localStorage.setItem('amalgam', JSON.stringify(S.settings)); }
 
 function toast(msg, type = '') {
-  const host = $('#b-manga-snackbar-host');
-  if (!host) return;
-  const el = document.createElement('div');
-  el.className = 'b-manga-snackbar';
-  if (type === 'err') el.style.borderColor = 'var(--m3c-error)';
-  el.textContent = msg;
-  host.appendChild(el);
-  setTimeout(() => el.remove(), 3600);
+  showSnackbar(type === 'err' ? `⚠ ${msg}` : msg);
 }
 
 // ----------------------------------------------------------------- library ---
@@ -145,12 +135,35 @@ async function loadImageInto(img, url) {
 
 const views = { search: renderSearch, library: renderLibrary, downloads: renderDownloads, settings: renderSettings, manga: renderDetail };
 
+function renderSidebar(active) {
+  headerScope.destroy();
+  headerScope = createScope();
+  const nav = [
+    ['search', 'Search', '⌕'], ['library', 'Reading history', '◷'],
+    ['downloads', 'Downloads', '⇩'], ['settings', 'Settings', '⚙'],
+  ];
+  for (const [id, label, icon] of nav) {
+    const slot = $(`[data-nav-slot="${id}"]`);
+    if (!slot) continue;
+    slot.replaceChildren();
+    headerScope.button(slot, {
+      label: `${icon}  ${label}`,
+      variant: active === id ? 'filled' : 'text',
+      size: 'm', className: `bm-sidebar-action${active === id ? ' is-active' : ''}`,
+      onclick: () => { location.hash = `#/${id}`; },
+    });
+  }
+  headerScope.button($('#history-export-slot'), { label: 'Export history', variant: 'text', size: 's', className: 'bm-sidebar-tool', onclick: saveHistoryFile });
+  headerScope.button($('#history-import-slot'), { label: 'Import history', variant: 'text', size: 's', className: 'bm-sidebar-tool', onclick: () => $('#history-import')?.click() });
+}
+
 function route() {
   const hash = location.hash.replace(/^#\/?/, '') || 'search';
   const [name, a, b] = hash.split('/');
   const view = views[name] ? name : 'search';
-  $$('#side nav a').forEach(el => el.classList.toggle('active', el.dataset.nav === view));
-  routeVersion++;
+  viewScope.destroy();
+  viewScope = createScope();
+  renderSidebar(view);
   $('#reader').hidden = true;
   if (view === 'manga') {
     const sourceId = decodeURIComponent(a || '');
@@ -166,25 +179,32 @@ window.addEventListener('hashchange', route);
 // ------------------------------------------------------------------ search ---
 
 async function renderSearch() {
+  searchCardScope?.destroy();
+  searchCardScope = createScope();
+  viewScope.onCleanup(() => searchCardScope?.destroy());
   const main = $('#main');
   main.innerHTML = `
     <div class="searchbar">
-      <input type="text" id="q" placeholder="search manga…" value="${esc(S.search.query)}">
-      <button class="primary" id="go">search</button>
+      <span class="m3-search-field" id="q-field"></span>
+      <span id="go-slot"></span>
     </div>
     <div class="grid" id="results"></div>
     <div class="empty" id="sempty" hidden></div>
     <div class="pager" id="spager"></div>`;
 
+  const field = $('#q-field');
+  viewScope.textField(field, { label: 'Search MangaDex', value: S.search.query, placeholder: 'Search manga' });
+  const queryInput = field.querySelector('input');
+  if (queryInput) { queryInput.id = 'q'; queryInput.autocomplete = 'off'; }
   const run = async (reset = true) => {
-    S.search.query = $('#q').value.trim();
+    S.search.query = queryInput?.value.trim() || '';
     if (!S.search.query) return;
     if (reset) { S.search.page = 1; S.search.results = []; }
     await doSearch();
   };
 
-  $('#go').onclick = () => run(true);
-  $('#q').addEventListener('keydown', e => { if (e.key === 'Enter') run(true); });
+  viewScope.button($('#go-slot'), { label: 'Search', variant: 'filled', size: 'm', onclick: () => run(true) });
+  queryInput?.addEventListener('keydown', e => { if (e.key === 'Enter') run(true); });
   renderSearchResults();
 }
 
@@ -205,34 +225,46 @@ async function doSearch() {
 function renderSearchResults() {
   const grid = $('#results'), empty = $('#sempty'), pager = $('#spager');
   if (!grid) return;
+  searchCardScope?.destroy();
+  searchCardScope = createScope();
   grid.innerHTML = '';
   for (const r of S.search.results) {
-    const card = document.createElement('div');
-    card.className = 'card';
-    card.innerHTML = `<img class="cov" alt=""><div class="t">${esc(r.title)}</div><button class="add" title="add to library">+</button>`;
-    loadImageInto(card.querySelector('img'), r.cover);
-    const inLib = !!libFind(S.settings.lastSource, r.id);
-    const add = card.querySelector('.add');
-    add.classList.toggle('in', inLib);
-    add.onclick = async (e) => {
-      e.stopPropagation();
-      const src = sourceById(S.settings.lastSource);
-      await libAdd({ key: libKey(src.id, r.id), sourceId: src.id, sourceName: src.name, mangaId: r.id, title: r.title, cover: r.cover });
-      add.classList.add('in');
-      toast('added to library', 'ok');
-    };
-    card.onclick = () => { location.hash = '#/manga/' + encodeURIComponent(S.settings.lastSource) + '/' + encodeURIComponent(r.id); };
+    const card = document.createElement('article');
+    card.className = 'bm-search-card';
+    const host = document.createElement('span');
+    card.appendChild(host);
     grid.appendChild(card);
+    searchCardScope.card(host, {
+      variant: 'elevated', className: 'bm-m3-result-card', ariaLabel: `${r.title} — open details`,
+      html: `<div class="bm-result-poster"><img class="cov" alt="" loading="lazy"><div class="bm-result-title">${esc(r.title)}</div><span class="add-slot"></span></div>`,
+      onclick: () => { location.hash = '#/manga/mangadex/' + encodeURIComponent(r.id); },
+    });
+    const img = host.querySelector('img.cov');
+    loadImageInto(img, r.cover);
+    const inLib = !!libFind('mangadex', r.id);
+    const addSlot = host.querySelector('.add-slot');
+    searchCardScope.button(addSlot, {
+      label: inLib ? '✓' : '+', variant: inLib ? 'outlined' : 'filled', size: 's',
+      title: inLib ? 'In reading history' : 'Add to reading history',
+      onclick: async event => {
+        event?.stopPropagation?.();
+        const src = sourceById('mangadex');
+        await libAdd({ key: libKey(src.id, r.id), sourceId: src.id, sourceName: src.name, mangaId: r.id, title: r.title, cover: r.cover });
+        addSlot.setAttribute('data-added', 'true');
+        toast('added to reading history');
+      }, className: 'bm-add-button',
+    });
   }
   empty.hidden = !!S.search.results.length || !S.search.query;
   empty.textContent = S.search.loading ? 'searching…' : (S.search.query ? 'nothing found' : 'search a title to begin');
   pager.innerHTML = '';
   if (S.search.results.length) {
-    const more = document.createElement('button');
-    more.textContent = S.search.loading ? 'loading…' : 'load more';
-    more.disabled = S.search.loading;
-    more.onclick = () => { S.search.page++; doSearch(); };
+    const more = document.createElement('span');
     pager.appendChild(more);
+    viewScope.button(more, {
+      label: S.search.loading ? 'Loading…' : 'Load more', variant: 'outlined', size: 'm', disabled: S.search.loading,
+      onclick: () => { S.search.page++; doSearch(); },
+    });
   }
 }
 
@@ -824,13 +856,6 @@ Net.onStatus = renderNetline;
 // --------------------------------------------------------------------- boot --
 
 function initHeader() {
-  const reading = $('#reading-nav'), settings = $('#settings-nav');
-  if (reading) reading.innerHTML = '<a class="bm-nav-link" href="#/library">History</a>';
-  if (settings) settings.innerHTML = '<a class="bm-nav-link" href="#/settings">Settings</a>';
-  $('#history-export-button')?.insertAdjacentHTML('beforeend', '<button type="button" class="bm-nav-button" data-export-history>Export</button>');
-  $('[data-export-history]')?.addEventListener('click', saveHistoryFile);
-  $('#history-import-button')?.insertAdjacentHTML('beforeend', '<button type="button" class="bm-nav-button" data-import-history>Import</button>');
-  $('[data-import-history]')?.addEventListener('click', () => $('#history-import')?.click());
   $('#history-import')?.addEventListener('change', async e => {
     const file = e.target.files?.[0]; if (!file) return;
     try { await importHistoryFile(file); } catch (error) { toast(error.message || 'Import failed', 'err'); }
