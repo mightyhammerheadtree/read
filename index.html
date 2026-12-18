@@ -14,14 +14,11 @@
   <aside id="side" class="bm-sidebar">
     <a class="bm-brand" href="#/search">b-manga</a>
     <nav aria-label="Main navigation">
-      <a href="#/search" data-nav="search">⌕ <span>Search</span></a>
-      <a href="#/library" data-nav="library">◷ <span>Reading history</span></a>
-      <a href="#/downloads" data-nav="downloads">⇩ <span>Downloads</span></a>
-      <a href="#/settings" data-nav="settings">⚙ <span>Settings</span></a>
+      <span data-nav-slot="search"></span><span data-nav-slot="library"></span>
+      <span data-nav-slot="downloads"></span><span data-nav-slot="settings"></span>
     </nav>
     <div class="bm-sidebar-bottom"><div id="netline"></div>
-      <button class="bm-nav-button" data-export-history>Export history</button>
-      <button class="bm-nav-button" data-import-history>Import history</button>
+      <span id="history-export-slot"></span><span id="history-import-slot"></span>
       <input id="history-import" type="file" accept="application/json,.json" hidden aria-label="Import reading history">
     </div>
   </aside>
