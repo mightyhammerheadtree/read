@@ -54,9 +54,10 @@ function hostOf(url) {
 // Avoid the doomed native fetch (and its noisy console CORS error) and start on
 // the proxy transports directly.
 const TUNNEL_ONLY_HOSTS = [
-  'api.mangadex.org', 'uploads.mangadex.org', 'mangadex.network',
-  'mangatown.com', 'weebcentral.com', 'api.mangaupdates.com',
-  'api.comick.top', 'meo.comick.pictures',
+  // Page HTML and image CDNs known to reject cross-origin browser reads.
+  // Metadata/search APIs are intentionally omitted: try them directly first.
+  'uploads.mangadex.org', 'mangadex.network',
+  'mangatown.com', 'weebcentral.com', 'meo.comick.pictures',
 ];
 function isTunnelOnly(url) {
   const host = hostOf(url);
