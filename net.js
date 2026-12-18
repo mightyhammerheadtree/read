@@ -99,6 +99,9 @@ export function status() {
 // -- direct backend ------------------------------------------------------------
 
 async function directFetch(url, opts) {
+  // Browsers on HTTPS block HTTP subresource fetches before CORS fallback can run.
+  // Skip native fetch so HTTP-only cover/image hosts go straight to a tunnel.
+  if (location.protocol === 'https:' && /^http:\/\//i.test(url)) throw new Error('insecure URL requires tunnel transport');
   const headers = normalizeHeaders(opts.headers, url);
   const res = await fetch(url, {
     method: opts.method || 'GET',

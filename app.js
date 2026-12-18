@@ -6,6 +6,7 @@
 import Net from './net.js';
 import { sources, getEngine, search as srcSearch, details as srcDetails, pages as srcPages, metaLookup } from './connectors.js';
 import { makeZip, saveBlob } from './zip.js';
+import { M3, createScope, escapeHtml, rawSnippet } from './m3-ui.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
@@ -26,10 +27,18 @@ const DEFAULTS = {
 
 const S = {
   settings: JSON.parse(JSON.stringify(DEFAULTS)),
-  lib: [],
-  detail: null,        // current detail object + source ref
+  lib: [], // reading history: one record per source/manga with chapter + page progress
+  detail: null,
+  reader: null,
   search: { query: '', page: 1, results: [], loading: false },
 };
+
+let viewScope = createScope();
+let headerScope = createScope();
+let searchCardScope = null;
+let routeVersion = 0;
+let autocompleteTimer = 0;
+let progressSaveTimer = 0;
 
 function loadSettings() {
   try { Object.assign(S.settings, JSON.parse(localStorage.getItem('amalgam') || '{}')); } catch (_) {}
@@ -46,44 +55,78 @@ function loadSettings() {
 function saveSettings() { localStorage.setItem('amalgam', JSON.stringify(S.settings)); }
 
 function toast(msg, type = '') {
+  const host = $('#b-manga-snackbar-host');
+  if (!host) return;
   const el = document.createElement('div');
-  el.className = 't ' + type;
+  el.className = 'b-manga-snackbar';
+  if (type === 'err') el.style.borderColor = 'var(--m3c-error)';
   el.textContent = msg;
-  $('#toast').appendChild(el);
-  setTimeout(() => el.remove(), 4200);
+  host.appendChild(el);
+  setTimeout(() => el.remove(), 3600);
 }
 
 // ----------------------------------------------------------------- library ---
 
 async function libLoad() {
-  try { S.lib = JSON.parse(localStorage.getItem('amalgam-lib') || '[]'); }
+  try { S.lib = JSON.parse(localStorage.getItem('b-manga-reading-history') || localStorage.getItem('amalgam-lib') || '[]'); }
   catch (_) { S.lib = []; }
   if (!Array.isArray(S.lib)) S.lib = [];
+  S.lib = S.lib.filter(item => item && item.sourceId && item.mangaId);
 }
 
 async function libPersist() {
+  localStorage.setItem('b-manga-reading-history', JSON.stringify(S.lib));
+  // Keep the legacy key in sync for existing exports/bookmarks during migration.
   localStorage.setItem('amalgam-lib', JSON.stringify(S.lib));
 }
 
 function libKey(sourceId, mangaId) { return sourceId + ':' + mangaId; }
 function libFind(sourceId, mangaId) { return S.lib.find(i => libKey(i.sourceId, i.mangaId) === libKey(sourceId, mangaId)) || null; }
 
-async function libAdd(item) {
-  if (libFind(item.sourceId, item.mangaId)) return;
-  S.lib.push(Object.assign({ addedAt: Date.now(), reads: {}, progress: null }, item));
+async function libUpdate(item) {
+  const now = Date.now();
+  item.createdAt ||= now;
+  item.updatedAt = now;
+  const idx = S.lib.findIndex(x => libKey(x.sourceId, x.mangaId) === libKey(item.sourceId, item.mangaId));
+  if (idx < 0) S.lib.unshift(item);
+  else S.lib[idx] = { ...S.lib[idx], ...item };
   await libPersist();
-  renderNetline();
+}
+
+async function libAdd(item) {
+  const existing = libFind(item.sourceId, item.mangaId);
+  await libUpdate({ ...existing, ...item, reads: existing?.reads || {}, progress: existing?.progress || null });
 }
 
 async function libRemove(key) {
-  const i = S.lib.findIndex(x => libKey(x.sourceId, x.mangaId) === key);
-  if (i >= 0) S.lib.splice(i, 1);
+  S.lib = S.lib.filter(x => libKey(x.sourceId, x.mangaId) !== key);
   await libPersist();
 }
 
-async function libUpdate(item) {
-  if (!libFind(item.sourceId, item.mangaId)) S.lib.push(item);
-  await libPersist();
+function saveHistoryFile() {
+  const payload = { app: 'b-manga', version: 1, exportedAt: new Date().toISOString(), history: S.lib };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const href = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href = href; a.download = 'b-manga-reading-history.json'; a.click();
+  setTimeout(() => URL.revokeObjectURL(href), 1000);
+  toast(`Exported ${S.lib.length} manga`);
+}
+
+async function importHistoryFile(file) {
+  const data = JSON.parse(await file.text());
+  const entries = Array.isArray(data) ? data : data?.history;
+  if (!Array.isArray(entries)) throw new Error('That JSON file does not contain a b-manga history.');
+  let count = 0;
+  for (const raw of entries) {
+    if (!raw || !raw.sourceId || !raw.mangaId) continue;
+    const old = libFind(raw.sourceId, raw.mangaId);
+    const incoming = { ...raw, reads: { ...(old?.reads || {}), ...(raw.reads || {}) } };
+    if (!old || Number(raw.updatedAt || 0) >= Number(old.updatedAt || 0)) await libUpdate(incoming);
+    else if (Object.keys(incoming.reads).length !== Object.keys(old.reads || {}).length) await libUpdate({ ...old, reads: incoming.reads });
+    count++;
+  }
+  toast(`Imported ${count} manga`);
+  if (location.hash.includes('/library')) renderLibrary();
 }
 
 // ------------------------------------------------------------- source utils --
@@ -106,6 +149,7 @@ function route() {
   const [name, a, b] = hash.split('/');
   const view = views[name] ? name : 'search';
   $$('#side nav a').forEach(el => el.classList.toggle('active', el.dataset.nav === view));
+  routeVersion++;
   $('#reader').hidden = true;
   if (view === 'manga') {
     const sourceId = decodeURIComponent(a || '');
@@ -374,7 +418,9 @@ async function downloadChapterCBZ(d, ch) {
 
 function renderLibrary() {
   const main = $('#main');
-  main.innerHTML = `<h1>Library</h1><div class="grid" id="lgrid"></div><div class="empty" id="lempty"></div>`;
+  main.innerHTML = `<h1>Reading history</h1><div class="history-actions"><button id="history-export">Export JSON</button><button id="history-import-trigger">Import JSON</button></div><div class="grid" id="lgrid"></div><div class="empty" id="lempty"></div>`;
+  $('#history-export').onclick = saveHistoryFile;
+  $('#history-import-trigger').onclick = () => $('#history-import')?.click();
   const grid = $('#lgrid');
   if (!S.lib.length) {
     $('#lempty').textContent = 'nothing saved yet — search something and press +';
@@ -534,8 +580,8 @@ function renderSettings() {
     const out = $('#s-netstatus');
     out.textContent = 'testing…';
     const results = [];
-    results.push('pulsar: ' + (await Net.warmup('pulsar') ? '<b>ok</b>' : '<i>failed — ' + esc(Net._testErrors.pulsar || 'unknown error') + '</i>'));
-    results.push('wisp: ' + (await Net.warmup('wisp') ? '<b>ok</b>' : '<i>failed — ' + esc(Net._testErrors.wisp || 'unknown error') + '</i>'));
+    results.push('pulsar: ' + (await Net.warmup('pulsar') ? '<b>ok</b>' : '<i>failed — ' + esc(Net._testErrors?.pulsar || 'unknown error') + '</i>'));
+    results.push('wisp: ' + (await Net.warmup('wisp') ? '<b>ok</b>' : '<i>failed — ' + esc(Net._testErrors?.wisp || 'unknown error') + '</i>'));
     out.innerHTML = results.join(' &nbsp;·&nbsp; ');
   };
 }
@@ -560,6 +606,16 @@ function openReader(d, chapterIndex) {
 
   const ch = d.chapters[R.idx];
   $('#r-title').textContent = d.title + ' — ' + ch.label;
+  const mangaId = d.mangaId || d.id;
+  const saved = libFind(d.source.id, mangaId);
+  if (saved) {
+    saved.progress = { chapterId: ch.id, label: ch.label, page: R.page || 0, pageCount: R.pages.length || 0 };
+    saved.title = d.title; saved.cover = d.cover;
+    libUpdate(saved).catch(() => {});
+  } else {
+    libAdd({ sourceId: d.source.id, sourceName: d.source.name, mangaId, title: d.title, cover: d.cover,
+      progress: { chapterId: ch.id, label: ch.label, page: 0, pageCount: 0 }, reads: {} }).catch(() => {});
+  }
 
   $('#r-close').onclick = closeReader;
   $('#r-fit').onchange = (e) => { R.fit = e.target.value; reader.dataset.fit = R.fit; S.settings.fit = R.fit; saveSettings(); };
@@ -610,6 +666,13 @@ function readerPage(which) {
   if (!R || R.mode !== 'single') return;
   if (which === 'next' && R.page < R.pages.length - 1) R.page++;
   if (which === 'prev' && R.page > 0) R.page--;
+  const mangaId = R.d.mangaId || R.d.id;
+  const item = libFind(R.d.source.id, mangaId);
+  if (item) {
+    item.progress = { chapterId: R.d.chapters[R.idx].id, label: R.d.chapters[R.idx].label, page: R.page, pageCount: R.pages.length };
+    clearTimeout(progressSaveTimer);
+    progressSaveTimer = setTimeout(() => libUpdate(item).catch(() => {}), 180);
+  }
   renderReaderPages();
 }
 
@@ -716,7 +779,23 @@ Net.onStatus = renderNetline;
 
 // --------------------------------------------------------------------- boot --
 
+function initHeader() {
+  const reading = $('#reading-nav'), settings = $('#settings-nav');
+  if (reading) reading.innerHTML = '<a class="bm-nav-link" href="#/library">History</a>';
+  if (settings) settings.innerHTML = '<a class="bm-nav-link" href="#/settings">Settings</a>';
+  $('#history-export-button')?.insertAdjacentHTML('beforeend', '<button type="button" class="bm-nav-button" data-export-history>Export</button>');
+  $('[data-export-history]')?.addEventListener('click', saveHistoryFile);
+  $('#history-import-button')?.insertAdjacentHTML('beforeend', '<button type="button" class="bm-nav-button" data-import-history>Import</button>');
+  $('[data-import-history]')?.addEventListener('click', () => $('#history-import')?.click());
+  $('#history-import')?.addEventListener('change', async e => {
+    const file = e.target.files?.[0]; if (!file) return;
+    try { await importHistoryFile(file); } catch (error) { toast(error.message || 'Import failed', 'err'); }
+    e.target.value = '';
+  });
+}
+
 async function boot() {
+  initHeader();
   loadSettings();
   Net.configure({
     backend: S.settings.backend,
