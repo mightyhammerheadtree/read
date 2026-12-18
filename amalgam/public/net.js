@@ -1,10 +1,11 @@
-// Network layer: routes every request through one of four backends and
-// fails over automatically.
+// Network layer: routes requests through browser fetch, then optional browser
+// tunnels. Direct browser fetch remains CORS-limited; tunnel transports use
+// libcurl.js for TLS/HTTP and retry on access-denied / relay-level errors.
 //
-//   direct  – plain fetch(); works only for CORS-enabled APIs (MangaDex API, AniList)
-//   server  – the local node server's /p/ proxy (unrestricted, follows redirects)
-//   pulsar  – WebRTC tunnel (see pulsar.js) carrying libcurl.js TLS+HTTP
-//   wisp    – WebSocket relay carrying libcurl.js TLS+HTTP
+//   direct  – browser fetch (only works for CORS-enabled origins)
+//   server  – legacy local Node proxy, if the optional server is present
+//   pulsar  – WebRTC DataChannel TCP tunnel
+//   wisp    – Wisp WebSocket relay
 //
 // libcurl.js (vendor/, LGPL-3.0) provides the TLS/HTTP stack for the two
 // tunnel backends; its transport is either the built-in wisp client or our
@@ -54,7 +55,7 @@ function hostOf(url) {
 
 function backendChain(url, explicit) {
   if (explicit && explicit !== 'auto') return [explicit];
-  const base = ['direct', 'server', 'pulsar', 'wisp'];
+  const base = ['direct', 'pulsar', 'wisp'];
   const chain = [];
   const s = Net._sticky.get(hostOf(url));
   if (s && base.includes(s)) chain.push(s);
@@ -194,6 +195,8 @@ async function tunnelFetch(url, opts) {
     method: opts.method || 'GET',
     headers,
     body: opts.body,
+    redirect: 'follow',
+    signal: opts.timeout ? AbortSignal.timeout(opts.timeout) : undefined,
   });
   return res;
 }
@@ -236,6 +239,13 @@ const isChallenge = (text) => CHALLENGE_RE.test((text || '').slice(0, 500));
 export async function getJSON(url, opts = {}) {
   return tryChain(url, Object.assign({ timeout: 25000 }, opts), async (res, b) => {
     const text = await res.text();
+    if (res.status >= 400) {
+      const err = new FinalError('HTTP ' + res.status + ' via ' + b + ': ' + text.slice(0, 120));
+      // These responses commonly indicate a source blocking the current route.
+      // Try another transport before surfacing them to the reader.
+      if (res.status === 403 || res.status === 407 || res.status === 408 || res.status === 429 || res.status >= 500 || isChallenge(text)) err.final = false;
+      throw err;
+    }
     try { return JSON.parse(text); }
     catch (_) {
       const err = new FinalError('bad JSON via ' + b + ' (' + res.status + '): ' + text.slice(0, 80));
@@ -252,7 +262,7 @@ export async function getText(url, opts = {}) {
     const text = await res.text();
     if (res.status >= 400) {
       const err = new FinalError('HTTP ' + res.status + ' via ' + b);
-      if (isChallenge(text)) err.final = false;
+      if (res.status === 403 || res.status === 407 || res.status === 408 || res.status === 429 || res.status >= 500 || isChallenge(text)) err.final = false;
       throw err;
     }
     return text;
@@ -268,6 +278,11 @@ export async function getDOM(url, opts = {}) {
 export async function loadImage(url, referer) {
   if (Net._imgCache.has(url)) return Net._imgCache.get(url);
   const blobUrl = await tryChain(url, { referer, timeout: 60000 }, async (res, b) => {
+    if (res.status >= 400) {
+      const err = new FinalError('HTTP ' + res.status + ' loading image via ' + b);
+      if (res.status === 403 || res.status === 407 || res.status === 408 || res.status === 429 || res.status >= 500) err.final = false;
+      throw err;
+    }
     const ct = res.headers && res.headers.get ? (res.headers.get('content-type') || '') : '';
     if (ct && !ct.startsWith('image') && !ct.startsWith('application/octet-stream')) {
       throw new Error('not an image via ' + b + ' (' + ct + ')');
