@@ -49,6 +49,7 @@ function loadSettings() {
   if (S.settings.backend === 'server') S.settings.backend = 'auto';
   if ((Number(stored.sourceOrderVersion) || 0) < 3 && stored.lastSource === 'mangatown') S.settings.lastSource = 'mangadex';
   S.settings.sourceOrderVersion = 3;
+  S.settings.lastSource = 'mangadex';
   if (!['asc', 'desc'].includes(S.settings.chapterOrder)) S.settings.chapterOrder = 'desc';
   if (!Array.isArray(S.settings.customSites)) S.settings.customSites = [];
 }
@@ -167,7 +168,6 @@ window.addEventListener('hashchange', route);
 async function renderSearch() {
   const main = $('#main');
   main.innerHTML = `
-    <div class="srcbar" id="srcbar"></div>
     <div class="searchbar">
       <input type="text" id="q" placeholder="search manga…" value="${esc(S.search.query)}">
       <button class="primary" id="go">search</button>
@@ -175,20 +175,6 @@ async function renderSearch() {
     <div class="grid" id="results"></div>
     <div class="empty" id="sempty" hidden></div>
     <div class="pager" id="spager"></div>`;
-
-  const bar = $('#srcbar');
-  for (const s of allSources()) {
-    const b = document.createElement('button');
-    b.textContent = s.name;
-    b.classList.toggle('on', s.id === S.settings.lastSource);
-    b.onclick = () => {
-      S.settings.lastSource = s.id; saveSettings();
-      $$('#srcbar button').forEach(x => x.classList.toggle('on', x.textContent === s.name));
-      S.search.results = []; S.search.page = 1;
-      renderSearchResults();
-    };
-    bar.appendChild(b);
-  }
 
   const run = async (reset = true) => {
     S.search.query = $('#q').value.trim();
@@ -206,7 +192,8 @@ async function doSearch() {
   S.search.loading = true;
   renderSearchResults();
   try {
-    const src = sourceById(S.settings.lastSource) || allSources()[0];
+    const src = sourceById('mangadex');
+    S.settings.lastSource = 'mangadex';
     const res = await srcSearch(src, S.search.query, S.search.page);
     S.search.results = S.search.results.concat(res);
     if (!res.length) toast('no results', '');
@@ -274,6 +261,57 @@ function firstChapterIndex(chapters) {
   return S.settings.chapterOrder === 'asc' ? 0 : chapters.length - 1;
 }
 
+function titleKey(title) { return String(title || '').normalize('NFKD').toLowerCase().replace(/[^a-z0-9]/g, ''); }
+
+async function gatherAllChapters(primary, mangaId, title) {
+  const collected = (primary.chapters || []).map(ch => ({ ...ch, sourceId: primary.source.id, sourceName: primary.source.name }));
+  const seenSources = new Set([primary.source.id]);
+  const others = allSources().filter(source => source.id !== primary.source.id);
+  await Promise.all(others.map(async source => {
+    try {
+      const matches = await srcSearch(source, title, 1);
+      const key = titleKey(title);
+      const candidate = matches.find(m => titleKey(m.title) === key) || matches.find(m => {
+        const mk = titleKey(m.title); return mk.length > 5 && key.length > 5 && (mk.includes(key) || key.includes(mk));
+      });
+      if (!candidate) return;
+      const detail = await srcDetails(source, candidate.id);
+      if (titleKey(detail.title) !== key && !titleKey(detail.title).includes(key) && !key.includes(titleKey(detail.title))) return;
+      for (const chapter of detail.chapters || []) collected.push({ ...chapter, sourceId: source.id, sourceName: source.name });
+      seenSources.add(source.id);
+    } catch (err) { console.debug('Could not collect chapters from ' + source.name, err); }
+  }));
+  const deduped = [];
+  const keys = new Set();
+  for (const chapter of collected) {
+    const k = chapter.sourceId + ':' + chapter.id;
+    if (keys.has(k)) continue;
+    keys.add(k); deduped.push(chapter);
+  }
+  const grouped = new Map();
+  for (const chapter of deduped) {
+    const number = Number.isFinite(chapter.number) ? `n:${chapter.number}` : `u:${titleKey(chapter.label)}:${chapter.sourceId}`;
+    const existing = grouped.get(number);
+    if (!existing) grouped.set(number, { ...chapter, alternates: [{ sourceId: chapter.sourceId, sourceName: chapter.sourceName, id: chapter.id }], sourceNames: [chapter.sourceName] });
+    else {
+      existing.alternates.push({ sourceId: chapter.sourceId, sourceName: chapter.sourceName, id: chapter.id });
+      if (!existing.sourceNames.includes(chapter.sourceName)) existing.sourceNames.push(chapter.sourceName);
+    }
+  }
+  return [...grouped.values()].map(ch => ({ ...ch, sourceName: ch.sourceNames.join(' * ') }));
+}
+
+async function pagesForChapter(chapter, detail) {
+  const variants = chapter.alternates?.length ? chapter.alternates : [{ sourceId: chapter.sourceId || detail.source.id, id: chapter.id }];
+  let lastError;
+  for (const variant of variants) {
+    const source = sourceById(variant.sourceId) || detail.source;
+    try { return await srcPages(source, variant.id); }
+    catch (error) { lastError = error; console.warn(`${source.name} chapter failed; trying another source`, error); }
+  }
+  throw lastError || new Error('No source has pages for this chapter');
+}
+
 async function renderDetail(sourceId, mangaId) {
   const main = $('#main');
   const src = sourceById(sourceId);
@@ -285,8 +323,10 @@ async function renderDetail(sourceId, mangaId) {
   catch (e) { main.innerHTML = `<div class="empty">failed to load: ${esc(e.message)}</div>`; return; }
 
   d.source = src;
-  d.chapters = sortChapters(d.chapters);
   d.mangaId = mangaId;
+  try { d.chapters = await gatherAllChapters(d, mangaId, d.title); }
+  catch (e) { console.warn('Cross-source chapter aggregation failed', e); }
+  d.chapters = sortChapters(d.chapters);
   S.detail = d;
 
   const libItem = libFind(sourceId, mangaId);
@@ -346,14 +386,15 @@ async function renderDetail(sourceId, mangaId) {
       toast(d.chapters.length ? 'chapter is no longer available' : 'no chapters available', 'err');
       return;
     }
-    item.reads[d.chapters[idx].id] = true;
-    item.progress = { chapterId: d.chapters[idx].id, label: d.chapters[idx].label, number: d.chapters[idx].number, index: idx };
+    const chapter = d.chapters[idx];
+    item.reads[`${chapter.sourceId || src.id}:${chapter.id}`] = true;
+    item.progress = { sourceId: chapter.sourceId || src.id, chapterId: chapter.id, label: chapter.label, number: chapter.number, index: idx };
     await libUpdate(item);
     openReader(d, idx);
   };
   $('#read-first').onclick = () => readAt(firstChapterIndex(d.chapters));
   const cont = $('#continue');
-  if (cont) cont.onclick = () => { const i = d.chapters.findIndex(c => c.id === libItem.progress.chapterId); readAt(i >= 0 ? i : firstChapterIndex(d.chapters)); };
+  if (cont) cont.onclick = () => { const i = d.chapters.findIndex(c => c.id === libItem.progress.chapterId && (!libItem.progress.sourceId || c.sourceId === libItem.progress.sourceId)); readAt(i >= 0 ? i : firstChapterIndex(d.chapters)); };
 
   $('#meta-btn').onclick = async () => {
     const cards = $('#metacards');
@@ -379,8 +420,9 @@ async function renderDetail(sourceId, mangaId) {
   const list = $('#chlist');
   d.chapters.forEach((ch, idx) => {
     const row = document.createElement('div');
-    row.className = 'chapter' + (reads[ch.id] ? ' read' : '') + (libItem && libItem.progress && libItem.progress.chapterId === ch.id ? ' current' : '');
-    row.innerHTML = `<div class="cl">${esc(ch.label)}</div><div class="cd">${esc((ch.date || '').slice(0, 10))}</div>
+    const chapterKey = `${ch.sourceId || src.id}:${ch.id}`;
+    row.className = 'chapter' + (reads[chapterKey] ? ' read' : '') + (libItem && libItem.progress && libItem.progress.chapterId === ch.id && (!libItem.progress.sourceId || libItem.progress.sourceId === ch.sourceId) ? ' current' : '');
+    row.innerHTML = `<div class="cl">${esc(ch.label)}</div><div class="cd">${esc((ch.date || '').slice(0, 10))}<span class="chapter-source">${esc(ch.sourceName || src.name)}</span></div>
       <div class="btns"><button title="download CBZ in browser" data-dl="cbz">cbz</button></div>`;
     row.onclick = (e) => { if (e.target.dataset.dl) return; readAt(idx); };
     row.querySelector('[data-dl="cbz"]').onclick = () => downloadChapterCBZ(d, ch);
@@ -393,7 +435,7 @@ async function renderDetail(sourceId, mangaId) {
 async function downloadChapterCBZ(d, ch) {
   toast('fetching pages…', '');
   let list;
-  try { list = await srcPages(d.source, ch.id); }
+  try { list = await pagesForChapter(ch, d); }
   catch (e) { toast('failed: ' + e.message, 'err'); return; }
   const entries = [];
   for (let i = 0; i < list.length; i++) {
@@ -447,7 +489,7 @@ function renderLibrary() {
       const wait = setInterval(() => {
         if (S.detail && S.detail.source && S.detail.source.id === item.sourceId) {
           clearInterval(wait);
-          const i = S.detail.chapters.findIndex(c => c.id === item.progress.chapterId);
+          const i = S.detail.chapters.findIndex(c => c.id === item.progress.chapterId && (!item.progress.sourceId || c.sourceId === item.progress.sourceId));
           openReader(S.detail, i >= 0 ? i : S.detail.chapters.length - 1);
         }
       }, 120);
@@ -608,13 +650,14 @@ function openReader(d, chapterIndex) {
   $('#r-title').textContent = d.title + ' — ' + ch.label;
   const mangaId = d.mangaId || d.id;
   const saved = libFind(d.source.id, mangaId);
+  if (saved?.progress && saved.progress.chapterId === ch.id && (!saved.progress.sourceId || saved.progress.sourceId === ch.sourceId)) R.page = Math.max(0, Number(saved.progress.page) || 0);
   if (saved) {
-    saved.progress = { chapterId: ch.id, label: ch.label, page: R.page || 0, pageCount: R.pages.length || 0 };
+    saved.progress = { sourceId: ch.sourceId || d.source.id, chapterId: ch.id, label: ch.label, page: R.page || 0, pageCount: R.pages.length || 0 };
     saved.title = d.title; saved.cover = d.cover;
     libUpdate(saved).catch(() => {});
   } else {
     libAdd({ sourceId: d.source.id, sourceName: d.source.name, mangaId, title: d.title, cover: d.cover,
-      progress: { chapterId: ch.id, label: ch.label, page: 0, pageCount: 0 }, reads: {} }).catch(() => {});
+      progress: { sourceId: ch.sourceId || d.source.id, chapterId: ch.id, label: ch.label, page: 0, pageCount: 0 }, reads: {} }).catch(() => {});
   }
 
   $('#r-close').onclick = closeReader;
@@ -669,7 +712,8 @@ function readerPage(which) {
   const mangaId = R.d.mangaId || R.d.id;
   const item = libFind(R.d.source.id, mangaId);
   if (item) {
-    item.progress = { chapterId: R.d.chapters[R.idx].id, label: R.d.chapters[R.idx].label, page: R.page, pageCount: R.pages.length };
+    const ch = R.d.chapters[R.idx];
+    item.progress = { sourceId: ch.sourceId || R.d.source.id, chapterId: ch.id, label: ch.label, page: R.page, pageCount: R.pages.length };
     clearTimeout(progressSaveTimer);
     progressSaveTimer = setTimeout(() => libUpdate(item).catch(() => {}), 180);
   }
@@ -684,7 +728,7 @@ async function loadReaderPages() {
   R.error = '';
   renderReaderPages();
   try {
-    R.pages = await srcPages(R.d.source, R.d.chapters[R.idx].id);
+    R.pages = await pagesForChapter(R.d.chapters[R.idx], R.d);
     if (!Array.isArray(R.pages) || !R.pages.length) throw new Error('the source returned no page images');
   } catch (e) {
     R.error = e.message || String(e);

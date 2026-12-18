@@ -3,51 +3,34 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#000000">
-  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#000000"><meta name="color-scheme" content="dark">
   <meta name="description" content="Search manga, read chapters, and keep your reading history with b-manga.">
-  <meta property="og:site_name" content="b-manga">
-  <meta property="og:title" content="b-manga — manga search & reading">
   <title>b-manga — manga search & reading</title>
   <link rel="preload" as="font" type="font/woff2" href="./assets/fonts/manrope-latin.woff2" crossorigin>
   <link rel="preload" as="font" type="font/woff2" href="./assets/fonts/nunito-sans-latin.woff2" crossorigin>
-  <link rel="stylesheet" href="./assets/app/styles.css">
-  <link rel="modulepreload" href="./assets/m3svelte.js">
+  <link rel="stylesheet" href="./assets/app/styles.css"><link rel="modulepreload" href="./assets/m3svelte.js">
 </head>
 <body data-mode="manga">
-  <header class="z-header" id="z-header">
-    <div class="z-header-inner">
-      <a class="bm-brand" href="#/search" aria-label="b-manga home">b-manga</a>
-      <div class="z-search" id="top-search-wrap">
-        <div class="z-search-field" id="top-search-field"></div>
-        <div id="top-search-dropdown" class="z-qsearch" hidden></div>
-      </div>
-      <div class="z-header-actions" aria-label="Reading history">
-        <span id="reading-nav"></span>
-        <span id="settings-nav"></span>
-        <span id="history-import-button"></span>
-        <span id="history-export-button"></span>
-        <input id="history-import" type="file" accept="application/json,.json" hidden aria-label="Import reading history">
-      </div>
+  <aside id="side" class="bm-sidebar">
+    <a class="bm-brand" href="#/search">b-manga</a>
+    <nav aria-label="Main navigation">
+      <a href="#/search" data-nav="search">⌕ <span>Search</span></a>
+      <a href="#/library" data-nav="library">◷ <span>Reading history</span></a>
+      <a href="#/downloads" data-nav="downloads">⇩ <span>Downloads</span></a>
+      <a href="#/settings" data-nav="settings">⚙ <span>Settings</span></a>
+    </nav>
+    <div class="bm-sidebar-bottom"><div id="netline"></div>
+      <button class="bm-nav-button" data-export-history>Export history</button>
+      <button class="bm-nav-button" data-import-history>Import history</button>
+      <input id="history-import" type="file" accept="application/json,.json" hidden aria-label="Import reading history">
     </div>
-  </header>
+  </aside>
   <main class="z-main" id="main" aria-live="polite"></main>
-
   <section id="reader" hidden aria-label="Manga reader">
-    <div id="reader-top">
-      <span id="r-close"></span>
-      <div id="r-title"></div>
-      <div id="r-tools">
-        <select id="r-fit" aria-label="Image fit">
-          <option value="width">Fit width</option><option value="height">Fit height</option><option value="original">Original</option>
-        </select>
-        <span id="r-mode"></span><span id="r-dir"></span><span id="r-prev"></span><span id="r-next"></span>
-      </div>
-    </div>
-    <div id="reader-body"><div id="r-pages"></div></div>
-    <div id="reader-bottom"><span id="r-count"></span></div>
+    <div id="reader-top"><button id="r-close" aria-label="Close reader">Close</button><div id="r-title"></div>
+      <div id="r-tools"><select id="r-fit" aria-label="Image fit"><option value="width">Fit width</option><option value="height">Fit height</option><option value="original">Original</option></select>
+        <button id="r-mode"></button><button id="r-dir"></button><button id="r-prev">Previous chapter</button><button id="r-next">Next chapter</button></div>
+    </div><div id="reader-body"><div id="r-pages"></div></div><div id="reader-bottom"><span id="r-count"></span></div>
   </section>
-  <div id="b-manga-snackbar-host" aria-live="polite"></div>
-  <script type="module" src="./app.js"></script>
-</body>
-</html>
+  <div id="b-manga-snackbar-host" aria-live="polite"></div><script type="module" src="./app.js"></script>
+</body></html>

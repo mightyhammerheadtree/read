@@ -19,8 +19,10 @@ export const Net = {
   wispUrl: 'wss://truffled.lol/wisp/',
 
   _libcurl: null,             // loaded module
+  _libcurlPromise: null,      // deduplicates concurrent WASM initialization
   _session: null,             // libcurl HTTPSession for the active tunnel
   _sessionBackend: null,      // which backend the session is bound to
+  _tunnelQueue: Promise.resolve(),
   _tunnel: null,              // PulsarTunnel
   _sticky: new Map(),         // host -> backend that worked recently
   _imgCache: new Map(),       // url -> blobUrl (bounded)
@@ -30,7 +32,7 @@ export const Net = {
 
 const HONEST_UA_HOSTS = ['mangadex.org', 'mangadex.network']; // MangaDex challenges fake browser UAs
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-const APP_UA = 'Amalgam/1.0 (local manga reader)';
+const APP_UA = 'b-manga/1.0 (static manga reader)';
 
 function defaultUA(url) {
   try {
@@ -123,14 +125,21 @@ class FinalError extends Error {
 
 async function loadLibcurl() {
   if (Net._libcurl) return Net._libcurl;
-  const mod = await import('./vendor/libcurl.mjs');
-  const lib = mod.libcurl || mod.default;
-  await lib.load_wasm(new URL('./vendor/libcurl.wasm', import.meta.url).href);
-  Net._libcurl = lib;
-  return lib;
+  if (Net._libcurlPromise) return Net._libcurlPromise;
+  Net._libcurlPromise = (async () => {
+    const mod = await import('./vendor/libcurl.mjs');
+    const lib = mod.libcurl || mod.default;
+    // Several MangaDex requests can reach tunnel fallback at once. Initializing
+    // the same WASM instance concurrently causes Emscripten assertion aborts.
+    await lib.load_wasm(new URL('./vendor/libcurl.wasm', import.meta.url).href);
+    Net._libcurl = lib;
+    return lib;
+  })();
+  try { return await Net._libcurlPromise; }
+  catch (error) { Net._libcurlPromise = null; throw error; }
 }
 
-async function tunnelFetch(url, opts) {
+async function tunnelFetchUnlocked(url, opts) {
   const lib = await loadLibcurl();
   const backend = opts._backend; // 'pulsar' | 'wisp'
 
@@ -180,6 +189,17 @@ async function tunnelFetch(url, opts) {
     signal: opts.timeout ? AbortSignal.timeout(opts.timeout) : undefined,
   });
   return res;
+}
+
+// libcurl uses a shared session/transport internally. Serialize tunnel requests
+// so simultaneous MangaDex metadata calls cannot race transport/session state.
+async function tunnelFetch(url, opts) {
+  const previous = Net._tunnelQueue;
+  let release;
+  Net._tunnelQueue = new Promise(resolve => { release = resolve; });
+  await previous;
+  try { return await tunnelFetchUnlocked(url, opts); }
+  finally { release(); }
 }
 
 // -- public request API ---------------------------------------------------------
@@ -293,7 +313,8 @@ export function configure(cfg = {}) {
     if (Net._tunnel) { Net._tunnel.close(); Net._tunnel = null; }
     Net._session = null;
     Net._sessionBackend = null;
-    Net._libcurl = null; // force fresh wasm + session next time
+    // Keep the initialized WASM module alive; re-loading Emscripten WASM can
+    // assert. A new HTTPSession is sufficient after transport reconfiguration.
     Net._tunnelFailedAt = 0;
   }
   emit();
