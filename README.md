@@ -10,7 +10,7 @@ Enable GitHub Pages with the repository's Pages workflow. It publishes the stati
 
 Automatic requests try browser fetch, then Pulsar and Wisp. Browser direct requests are subject to CORS; tunnels use bundled libcurl.js for HTTP/TLS, with Pulsar's WebRTC DataChannel transport and Wisp's WebSocket relay. You can configure relay endpoints in Settings. HTTP blocks and transient errors trigger failover. Relay availability and source-site blocks remain outside the static app's control.
 
-MangaDex and MangaTown are included, alongside Comick, WeebCentral, and Madara sites. Libraries and reading progress are saved in the browser's local storage. Chapter archives are downloaded client-side as CBZ files.
+MangaTown is the default and first-listed source, alongside MangaDex, Comick, WeebCentral, and Madara sites. Chapter lists default to newest-to-oldest and can be switched to oldest-to-newest in Settings. MangaTown's `/c015/4.html`-style page URLs are followed through the chapter's page navigation and each page image is loaded through the selected network backend. Libraries and reading progress are saved in the browser's local storage. Chapter archives are downloaded client-side as CBZ files.
 
 ## Project contents
 

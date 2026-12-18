@@ -24,6 +24,7 @@ export const Net = {
   _tunnel: null,              // PulsarTunnel
   _sticky: new Map(),         // host -> backend that worked recently
   _imgCache: new Map(),       // url -> blobUrl (bounded)
+  _testErrors: {},
   onStatus: null,             // callback(status snapshot) for the UI
 };
 
@@ -47,6 +48,19 @@ function normalizeHeaders(headers, url) {
 
 function hostOf(url) {
   try { return new URL(url).hostname; } catch (_) { return url; }
+}
+
+// These source/image hosts either reject browser origins or omit CORS headers.
+// Avoid the doomed native fetch (and its noisy console CORS error) and start on
+// the proxy transports directly.
+const TUNNEL_ONLY_HOSTS = [
+  'api.mangadex.org', 'uploads.mangadex.org', 'mangadex.network',
+  'mangatown.com', 'weebcentral.com', 'api.mangaupdates.com',
+  'api.comick.top', 'meo.comick.pictures',
+];
+function isTunnelOnly(url) {
+  const host = hostOf(url);
+  return TUNNEL_ONLY_HOSTS.some(domain => host === domain || host.endsWith('.' + domain));
 }
 
 // -- backend ordering & sticky success ----------------------------------------
@@ -132,7 +146,11 @@ async function tunnelFetch(url, opts) {
       throw e;
     }
     if (Net._sessionBackend !== 'pulsar') {
-      lib.transport = Net._tunnel.makeLibcurlTransport();
+      // libcurl.js constructs custom transports with `new`. Its socket factory
+      // is an arrow function, so wrap it in a constructible function that
+      // explicitly returns the WebSocket-shaped DataChannel adapter.
+      const makeSocket = Net._tunnel.makeLibcurlTransport();
+      lib.transport = function (url) { return makeSocket(url); };
       lib.set_websocket('wss://pulsar-tunnel.local/');
       Net._session = new lib.HTTPSession();
       Net._sessionBackend = 'pulsar';
@@ -174,7 +192,7 @@ async function tryChain(url, opts, handle) {
   const chain = backendChain(url, opts.backend || Net.backend);
   let lastErr = null;
   for (const b of chain) {
-    if (b === 'direct' && opts.noDirect) continue;
+    if (b === 'direct' && (opts.noDirect || isTunnelOnly(url))) continue;
     try {
       const res = await fetchVia(b, url, opts);
       const out = await handle(res, b);
@@ -272,6 +290,7 @@ export function configure(cfg = {}) {
     Net._session = null;
     Net._sessionBackend = null;
     Net._libcurl = null; // force fresh wasm + session next time
+    Net._tunnelFailedAt = 0;
   }
   emit();
 }
@@ -280,9 +299,13 @@ export function configure(cfg = {}) {
 export async function warmup(backend) {
   if (backend === 'pulsar' || backend === 'wisp') {
     try {
-      await tunnelFetch('https://example.com/', { _backend: backend, method: 'HEAD', timeout: 15000 });
+      const res = await tunnelFetch('https://example.com/', { _backend: backend, method: 'GET', timeout: 20000 });
+      if (res.status >= 500) throw new Error('relay test returned HTTP ' + res.status);
+      delete Net._testErrors[backend];
+      emit();
       return true;
     } catch (e) {
+      Net._testErrors[backend] = e && e.message ? e.message : String(e);
       emit();
       return false;
     }

@@ -100,7 +100,11 @@ a { color: var(--accent); }
 .detail img.cov { width: 220px; border-radius: 10px; border: 1px solid var(--line); display: block; }
 .detail .meta-line { color: var(--dim); font-size: 13px; margin-bottom: 4px; }
 .detail .desc { color: #c9c9c9; font-size: 14px; margin: 12px 0; max-width: 70ch; white-space: pre-line; }
-.chapterlist { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin-top: 8px; }
+.chapterlist { border: 1px solid var(--line); border-radius: 10px; overflow: auto; max-height: min(58vh, 620px); margin-top: 8px; }
+.chapter-empty { padding: 14px; color: var(--dim); font-size: 13px; }
+.detail { min-width: 0; }
+.detail > div { min-width: 0; }
+.detail img.cov { max-width: 100%; height: auto; object-fit: contain; }
 .chapter {
   display: flex; align-items: center; gap: 10px;
   padding: 9px 14px; border-bottom: 1px solid var(--line);
