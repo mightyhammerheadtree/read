@@ -20,7 +20,8 @@ const DEFAULTS = {
   wispUrl: 'wss://truffled.lol/wisp/',
   customSites: [],   // {id, name, base}
   fit: 'width', mode: 'strip', dir: 'ltr',
-  lastSource: 'mangadex',
+  lastSource: 'mangatown',
+  chapterOrder: 'desc', // desc = newest to oldest
 };
 
 const S = {
@@ -34,8 +35,12 @@ function loadSettings() {
   try { Object.assign(S.settings, JSON.parse(localStorage.getItem('amalgam') || '{}')); } catch (_) {}
   const stored = S.settings;
   S.settings = Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), stored);
-  // Migrate settings saved by the old server-backed version.
+  // Migrate settings saved by the old server-backed version and make MangaTown
+  // the initial source once for existing installations as well as new ones.
   if (S.settings.backend === 'server') S.settings.backend = 'auto';
+  if (!stored.sourceOrderVersion && S.settings.lastSource === 'mangadex') S.settings.lastSource = 'mangatown';
+  S.settings.sourceOrderVersion = 1;
+  if (!['asc', 'desc'].includes(S.settings.chapterOrder)) S.settings.chapterOrder = 'desc';
   if (!Array.isArray(S.settings.customSites)) S.settings.customSites = [];
 }
 function saveSettings() { localStorage.setItem('amalgam', JSON.stringify(S.settings)); }
@@ -202,6 +207,29 @@ function renderSearchResults() {
 
 // ------------------------------------------------------------------ detail ---
 
+function chapterSortValue(ch) {
+  if (Number.isFinite(ch.number)) return ch.number;
+  const m = `${ch.label || ''} ${ch.id || ''}`.match(/(?:chapter|ch\.?|\/c)(\d+(?:\.\d+)?)/i);
+  if (m) return Number(m[1]);
+  const date = Date.parse(ch.date || '');
+  return Number.isFinite(date) ? date / 1e12 : NaN;
+}
+
+function sortChapters(chapters) {
+  const sign = S.settings.chapterOrder === 'asc' ? 1 : -1;
+  return [...(chapters || [])].sort((a, b) => {
+    const av = chapterSortValue(a), bv = chapterSortValue(b);
+    if (Number.isFinite(av) && Number.isFinite(bv)) return sign * (av - bv);
+    if (Number.isFinite(av)) return -1;
+    if (Number.isFinite(bv)) return 1;
+    return String(a.label || '').localeCompare(String(b.label || ''), undefined, { numeric: true }) * sign;
+  });
+}
+
+function firstChapterIndex(chapters) {
+  return S.settings.chapterOrder === 'asc' ? 0 : chapters.length - 1;
+}
+
 async function renderDetail(sourceId, mangaId) {
   const main = $('#main');
   const src = sourceById(sourceId);
@@ -213,6 +241,7 @@ async function renderDetail(sourceId, mangaId) {
   catch (e) { main.innerHTML = `<div class="empty">failed to load: ${esc(e.message)}</div>`; return; }
 
   d.source = src;
+  d.chapters = sortChapters(d.chapters);
   d.mangaId = mangaId;
   S.detail = d;
 
@@ -248,7 +277,9 @@ async function renderDetail(sourceId, mangaId) {
   $('#d-meta1').textContent = [d.status, d.year].filter(Boolean).join(' · ');
   $('#d-meta2').textContent = [d.authors && d.authors.join(', '), d.genres && d.genres.join(', ')].filter(Boolean).join(' · ');
   $('#d-desc').textContent = (d.description || '').slice(0, 1200);
-  $('#d-chapters').textContent = d.chapters.length + ' chapters — newest first (click a chapter to read)';
+  $('#d-chapters').textContent = d.chapters.length + ` chapters — ${S.settings.chapterOrder === 'asc' ? 'oldest' : 'newest'} first`;
+  $('#read-first').disabled = !d.chapters.length;
+  if (!d.chapters.length) $('#chlist').innerHTML = `<div class="chapter-empty">No chapters were returned by ${esc(src.name)}. Try the MangaTown source, or check the selected relay in Settings.</div>`;
 
   $('#toggle-lib').onclick = async () => {
     if (libFind(sourceId, mangaId)) {
@@ -276,9 +307,9 @@ async function renderDetail(sourceId, mangaId) {
     await libUpdate(item);
     openReader(d, idx);
   };
-  $('#read-first').onclick = () => readAt(d.chapters.length - 1);
+  $('#read-first').onclick = () => readAt(firstChapterIndex(d.chapters));
   const cont = $('#continue');
-  if (cont) cont.onclick = () => { const i = d.chapters.findIndex(c => c.id === libItem.progress.chapterId); readAt(i >= 0 ? i : d.chapters.length - 1); };
+  if (cont) cont.onclick = () => { const i = d.chapters.findIndex(c => c.id === libItem.progress.chapterId); readAt(i >= 0 ? i : firstChapterIndex(d.chapters)); };
 
   $('#meta-btn').onclick = async () => {
     const cards = $('#metacards');
@@ -409,6 +440,11 @@ function renderSettings() {
         <option value="pulsar">pulsar tunnel (WebRTC)</option>
         <option value="wisp">wisp relay (websocket)</option>
       </select>
+      <label>chapter order</label>
+      <select id="s-chapter-order">
+        <option value="desc">newest to oldest</option>
+        <option value="asc">oldest to newest</option>
+      </select>
       <label>pulsar server ip</label>
       <input type="text" id="s-pip" value="${esc(st.pulsarHost)}">
       <label>pulsar port</label>
@@ -423,7 +459,7 @@ function renderSettings() {
       <div class="statusline">
         Pulsar carries raw TCP over WebRTC DataChannels; TLS+HTTP inside the tunnel is
         libcurl.js (bundled locally, LGPL-3.0). WISP relays are the same stack over
-        websockets. With “auto”, whichever answers first wins per host.
+        websockets. COI headers are not required by this libcurl build; Pulsar needs HTTPS and working WebRTC/UDP reachability. In auto mode, the first successful backend is remembered per host.
       </div>
     </div>
 
@@ -444,12 +480,18 @@ function renderSettings() {
         Amalgam is a browser-native merger of four open projects: HakuNeko’s connector
         architecture, manga-tui’s reading experience, browser-local library and downloads,
         and komf’s metadata aggregation.
-        Sources: MangaDex, Comick, WeebCentral, any Madara site; metadata: AniList,
+        Sources: MangaTown, MangaDex, Comick, WeebCentral, any Madara site; metadata: AniList,
         MangaUpdates. Tunnels: Pulsar (recommended) and WISP.
       </div>
     </div>`;
 
   $('#s-backend').value = st.backend;
+  $('#s-chapter-order').value = st.chapterOrder;
+  $('#s-chapter-order').onchange = () => {
+    st.chapterOrder = $('#s-chapter-order').value;
+    saveSettings();
+    toast('chapter order saved; reopen a manga to apply it', 'ok');
+  };
 
   const renderSites = () => {
     const list = $('#site-list');
@@ -492,8 +534,8 @@ function renderSettings() {
     const out = $('#s-netstatus');
     out.textContent = 'testing…';
     const results = [];
-    results.push('pulsar: ' + (await Net.warmup('pulsar') ? '<b>ok</b>' : '<i>failed</i>'));
-    results.push('wisp: ' + (await Net.warmup('wisp') ? '<b>ok</b>' : '<i>failed</i>'));
+    results.push('pulsar: ' + (await Net.warmup('pulsar') ? '<b>ok</b>' : '<i>failed — ' + esc(Net._testErrors.pulsar || 'unknown error') + '</i>'));
+    results.push('wisp: ' + (await Net.warmup('wisp') ? '<b>ok</b>' : '<i>failed — ' + esc(Net._testErrors.wisp || 'unknown error') + '</i>'));
     out.innerHTML = results.join(' &nbsp;·&nbsp; ');
   };
 }
@@ -533,8 +575,14 @@ function openReader(d, chapterIndex) {
     $('#r-dir').textContent = R.dir;
     S.settings.dir = R.dir; saveSettings();
   };
-  $('#r-prev').onclick = () => { if (R.idx > 0) { openReader(d, R.idx - 1); } else toast('first (newest) chapter', ''); };
-  $('#r-next').onclick = () => { if (R.idx < d.chapters.length - 1) openReader(d, R.idx + 1); else toast('last (oldest) chapter', ''); };
+  $('#r-prev').onclick = () => {
+    if (R.idx > 0) openReader(d, R.idx - 1);
+    else toast(S.settings.chapterOrder === 'asc' ? 'first (oldest) chapter' : 'first (newest) chapter', '');
+  };
+  $('#r-next').onclick = () => {
+    if (R.idx < d.chapters.length - 1) openReader(d, R.idx + 1);
+    else toast(S.settings.chapterOrder === 'asc' ? 'last (newest) chapter' : 'last (oldest) chapter', '');
+  };
 
   document.onkeydown = (e) => {
     if (reader.hidden) return;
@@ -570,15 +618,17 @@ async function loadReaderPages() {
   if (!R) return;
   R.loading = true;
   R.pages = [];
+  R.error = '';
   renderReaderPages();
   try {
     R.pages = await srcPages(R.d.source, R.d.chapters[R.idx].id);
+    if (!Array.isArray(R.pages) || !R.pages.length) throw new Error('the source returned no page images');
   } catch (e) {
-    toast('failed to load pages: ' + e.message, 'err');
+    R.error = e.message || String(e);
+    toast('failed to load pages: ' + R.error, 'err');
   }
   R.loading = false;
   renderReaderPages();
-  renderReaderPages(); // swap placeholders for imgs
 }
 
 function renderReaderPages() {
@@ -587,7 +637,7 @@ function renderReaderPages() {
   const box = $('#r-pages');
   box.innerHTML = '';
   if (!R.pages.length) {
-    box.innerHTML = `<div class="r-placeholder">${R.loading ? 'loading pages…' : 'no pages'}</div>`;
+    box.innerHTML = `<div class="r-placeholder ${R.error ? 'err' : ''}">${R.loading ? 'loading pages…' : esc(R.error || 'no pages found')}</div>`;
     $('#r-count').textContent = '';
     return;
   }
@@ -596,8 +646,8 @@ function renderReaderPages() {
     img.alt = '';
     box.appendChild(img);
     const p = R.pages[R.page];
-    Net.loadImage(p.url, p.referer).then(u => { img.src = u; }).catch(() => {
-      box.innerHTML = `<div class="r-placeholder err">failed: ${esc(p.url.slice(0, 60))}</div>`;
+    Net.loadImage(p.url, p.referer).then(u => { if (S.reader === R) img.src = u; }).catch(e => {
+      if (S.reader === R) box.innerHTML = `<div class="r-placeholder err">failed: ${esc(e.message || p.url.slice(0, 60))}</div>`;
     });
     $('#r-count').textContent = (R.page + 1) + ' / ' + R.pages.length;
     // subtle nav zones
@@ -613,18 +663,40 @@ function renderReaderPages() {
     next.onclick = () => readerPage('next');
     box.appendChild(prev); box.appendChild(next);
   } else {
-    R.pages.forEach((p, i) => {
+    const placeholders = R.pages.map((p, i) => {
       const ph = document.createElement('div');
       ph.className = 'r-placeholder';
       ph.textContent = (i + 1) + ' / ' + R.pages.length;
       box.appendChild(ph);
-      Net.loadImage(p.url, p.referer).then(u => {
-        const img = document.createElement('img');
-        img.src = u; img.alt = String(i + 1);
-        ph.replaceWith(img);
-      }).catch(() => { ph.classList.add('err'); ph.textContent = 'page ' + (i + 1) + ' failed'; });
+      return ph;
     });
     $('#r-count').textContent = R.pages.length + ' pages';
+    // Bound concurrent tunnel streams instead of opening dozens of sockets at
+    // once; this is especially important for multi-page MangaDex chapters.
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(4, R.pages.length) }, async () => {
+      while (cursor < R.pages.length && S.reader === R) {
+        const i = cursor++;
+        const p = R.pages[i], ph = placeholders[i];
+        try {
+          let blobUrl;
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try { blobUrl = await Net.loadImage(p.url, p.referer); break; }
+            catch (error) {
+              if (attempt) throw error;
+              await new Promise(resolve => setTimeout(resolve, 600));
+            }
+          }
+          if (S.reader !== R) return;
+          const img = document.createElement('img');
+          img.src = blobUrl; img.alt = String(i + 1); img.loading = 'lazy';
+          ph.replaceWith(img);
+        } catch (error) {
+          if (S.reader === R) { ph.classList.add('err'); ph.textContent = `page ${i + 1} failed — ${error.message || 'network error'}`; }
+        }
+      }
+    });
+    Promise.all(workers);
   }
 }
 
