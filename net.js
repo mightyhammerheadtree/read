@@ -3,7 +3,6 @@
 // libcurl.js for TLS/HTTP and retry on access-denied / relay-level errors.
 //
 //   direct  – browser fetch (only works for CORS-enabled origins)
-//   server  – legacy local Node proxy, if the optional server is present
 //   pulsar  – WebRTC DataChannel TCP tunnel
 //   wisp    – Wisp WebSocket relay
 //
@@ -14,7 +13,7 @@
 import { PulsarTunnel, DEFAULT_SERVER } from './pulsar.js';
 
 export const Net = {
-  backend: 'auto',            // 'auto' | 'direct' | 'server' | 'pulsar' | 'wisp'
+  backend: 'auto',            // 'auto' | 'direct' | 'pulsar' | 'wisp'
   pulsarHost: DEFAULT_SERVER,
   pulsarPort: 4393,
   wispUrl: 'wss://truffled.lol/wisp/',
@@ -25,7 +24,6 @@ export const Net = {
   _tunnel: null,              // PulsarTunnel
   _sticky: new Map(),         // host -> backend that worked recently
   _imgCache: new Map(),       // url -> blobUrl (bounded)
-  _serverAvailable: null,     // tri-state cache for /api/ping
   onStatus: null,             // callback(status snapshot) for the UI
 };
 
@@ -78,7 +76,6 @@ export function status() {
   return {
     backend: Net.backend,
     active: Object.fromEntries(Net._sticky),
-    server: Net._serverAvailable,
     tunnel: Net._tunnel && Net._tunnel.alive ? 'up' : (Net._tunnel ? 'down' : 'idle'),
     wisp: Net._sessionBackend === 'wisp' ? 'bound' : 'unknown',
   };
@@ -98,48 +95,10 @@ async function directFetch(url, opts) {
   return res;
 }
 
-// -- server backend ------------------------------------------------------------
-
-async function serverAvailable() {
-  if (Net._serverAvailable !== null) return Net._serverAvailable;
-  try {
-    const r = await fetch('/api/ping', { signal: AbortSignal.timeout(4000) });
-    Net._serverAvailable = r.ok;
-  } catch (_) { Net._serverAvailable = false; }
-  setTimeout(() => { Net._serverAvailable = null; }, 30000); // re-check later
-  return Net._serverAvailable;
-}
-
-// An upstream error the origin server itself returned (e.g. 4xx/5xx through
-// the proxy). Retrying over another backend is pointless — stop the chain.
+// Non-retryable upstream response. Retryable source blocks are explicitly
+// marked non-final by the response validators below.
 class FinalError extends Error {
   constructor(msg) { super(msg); this.final = true; }
-}
-
-async function serverFetch(url, opts) {
-  if (!(await serverAvailable())) throw new Error('local server not available');
-  const p = new URL('/p/', location.origin);
-  p.searchParams.set('url', url);
-  if (opts.referer) p.searchParams.set('ref', opts.referer);
-  if (opts.headers && (opts.headers['User-Agent'] || opts.headers['user-agent'])) {
-    p.searchParams.set('ua', opts.headers['User-Agent'] || opts.headers['user-agent']);
-  }
-  const res = await fetch(p, {
-    method: opts.method || 'GET',
-    headers: opts.body ? { 'Content-Type': opts.headers && (opts.headers['Content-Type'] || opts.headers['content-type']) || 'application/x-www-form-urlencoded' } : undefined,
-    body: opts.body,
-    signal: opts.timeout ? AbortSignal.timeout(opts.timeout) : undefined,
-  });
-  if (res.status === 502) {
-    const text = await res.text().catch(() => '');
-    const up = parseInt((res.headers && res.headers.get('x-upstream-status')) || '0', 10);
-    const err = new FinalError('server proxy: ' + (text || 'upstream error').slice(0, 120));
-    // 403/429/503 from the origin can be IP-based blocks — another backend
-    // leaves from a different address, so let the chain continue
-    if (up === 403 || up === 429 || up === 503) err.final = false;
-    throw err;
-  }
-  return res;
 }
 
 // -- tunnel backends (libcurl.js) ----------------------------------------------
@@ -208,7 +167,6 @@ async function tunnelFetch(url, opts) {
 
 async function fetchVia(b, url, opts) {
   if (b === 'direct') return directFetch(url, opts);
-  if (b === 'server') return serverFetch(url, opts);
   return tunnelFetch(url, Object.assign({ _backend: b }, opts));
 }
 
@@ -303,7 +261,7 @@ export async function loadImage(url, referer) {
 // Reconfigure at runtime (Settings view).
 export function configure(cfg = {}) {
   if (cfg.backend && Net.backend !== cfg.backend) {
-    Net.backend = cfg.backend;
+    Net.backend = cfg.backend === 'server' ? 'auto' : cfg.backend;
     Net._sticky.clear();
   }
   if (cfg.pulsarHost) Net.pulsarHost = cfg.pulsarHost;
@@ -315,7 +273,6 @@ export function configure(cfg = {}) {
     Net._sessionBackend = null;
     Net._libcurl = null; // force fresh wasm + session next time
   }
-  serverAvailable().then(emit); // health-check the local server up front
   emit();
 }
 
@@ -330,7 +287,6 @@ export async function warmup(backend) {
       return false;
     }
   }
-  if (backend === 'server') return await serverAvailable();
   return true;
 }
 

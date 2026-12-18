@@ -1,7 +1,7 @@
 // Amalgam — browser app. Vanilla JS, no frameworks.
 //
 // Views: Search, Library, Downloads, Settings, manga detail, reader overlay.
-// All network goes through net.js (direct / local server / Pulsar / WISP).
+// All source requests use browser fetch with Pulsar/WISP tunnel fallbacks.
 
 import Net from './net.js';
 import { sources, getEngine, search as srcSearch, details as srcDetails, pages as srcPages, metaLookup } from './connectors.js';
@@ -26,16 +26,16 @@ const DEFAULTS = {
 const S = {
   settings: JSON.parse(JSON.stringify(DEFAULTS)),
   lib: [],
-  server: false,
   detail: null,        // current detail object + source ref
   search: { query: '', page: 1, results: [], loading: false },
-  pollTimer: null,
 };
 
 function loadSettings() {
   try { Object.assign(S.settings, JSON.parse(localStorage.getItem('amalgam') || '{}')); } catch (_) {}
   const stored = S.settings;
   S.settings = Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), stored);
+  // Migrate settings saved by the old server-backed version.
+  if (S.settings.backend === 'server') S.settings.backend = 'auto';
   if (!Array.isArray(S.settings.customSites)) S.settings.customSites = [];
 }
 function saveSettings() { localStorage.setItem('amalgam', JSON.stringify(S.settings)); }
@@ -51,23 +51,13 @@ function toast(msg, type = '') {
 // ----------------------------------------------------------------- library ---
 
 async function libLoad() {
-  let items = null;
-  if (S.server) {
-    try { items = await (await fetch('/api/library')).json(); } catch (_) {}
-  }
-  if (!items) {
-    try { items = JSON.parse(localStorage.getItem('amalgam-lib') || '[]'); } catch (_) { items = []; }
-  }
-  S.lib = Array.isArray(items) ? items : [];
+  try { S.lib = JSON.parse(localStorage.getItem('amalgam-lib') || '[]'); }
+  catch (_) { S.lib = []; }
+  if (!Array.isArray(S.lib)) S.lib = [];
 }
 
 async function libPersist() {
   localStorage.setItem('amalgam-lib', JSON.stringify(S.lib));
-  if (S.server) {
-    for (const item of S.lib) fetch('/api/library', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(item),
-    }).catch(() => {});
-  }
 }
 
 function libKey(sourceId, mangaId) { return sourceId + ':' + mangaId; }
@@ -83,7 +73,6 @@ async function libAdd(item) {
 async function libRemove(key) {
   const i = S.lib.findIndex(x => libKey(x.sourceId, x.mangaId) === key);
   if (i >= 0) S.lib.splice(i, 1);
-  if (S.server) fetch('/api/library?key=' + encodeURIComponent(key), { method: 'DELETE' }).catch(() => {});
   await libPersist();
 }
 
@@ -108,7 +97,6 @@ async function loadImageInto(img, url) {
 const views = { search: renderSearch, library: renderLibrary, downloads: renderDownloads, settings: renderSettings, manga: renderDetail };
 
 function route() {
-  stopPolling();
   const hash = location.hash.replace(/^#\/?/, '') || 'search';
   const [name, a, b] = hash.split('/');
   const view = views[name] ? name : 'search';
@@ -248,9 +236,6 @@ async function renderDetail(sourceId, mangaId) {
         <div class="meta-line" id="d-meta2"></div>
         <div class="desc" id="d-desc"></div>
         <div class="meta-line" id="d-chapters"></div>
-        <div class="row" style="margin:8px 0 4px">
-          <button class="small" id="dl-all">download all chapters (server)</button>
-        </div>
         <div class="chapterlist" id="chlist"></div>
       </div>
     </div>
@@ -316,22 +301,14 @@ async function renderDetail(sourceId, mangaId) {
     if (!cards.childElementCount) cards.innerHTML = '<div class="muted">no metadata found</div>';
   };
 
-  $('#dl-all').onclick = async () => {
-    if (!S.server) { toast('server downloads need the local server (node server.js)', 'err'); return; }
-    let n = 0;
-    for (const ch of d.chapters) { await enqueueServerDownload(d, ch); n++; }
-    toast(n + ' chapters queued for server download', 'ok');
-  };
-
   const list = $('#chlist');
   d.chapters.forEach((ch, idx) => {
     const row = document.createElement('div');
     row.className = 'chapter' + (reads[ch.id] ? ' read' : '') + (libItem && libItem.progress && libItem.progress.chapterId === ch.id ? ' current' : '');
     row.innerHTML = `<div class="cl">${esc(ch.label)}</div><div class="cd">${esc((ch.date || '').slice(0, 10))}</div>
-      <div class="btns"><button title="download CBZ in browser" data-dl="cbz">cbz</button><button title="download on the server" data-dl="srv">srv</button></div>`;
+      <div class="btns"><button title="download CBZ in browser" data-dl="cbz">cbz</button></div>`;
     row.onclick = (e) => { if (e.target.dataset.dl) return; readAt(idx); };
     row.querySelector('[data-dl="cbz"]').onclick = () => downloadChapterCBZ(d, ch);
-    row.querySelector('[data-dl="srv"]').onclick = () => enqueueServerDownload(d, ch).then(() => toast('queued on server', 'ok'));
     list.appendChild(row);
   });
 }
@@ -361,20 +338,6 @@ async function downloadChapterCBZ(d, ch) {
   toast('CBZ saved (' + (zip.length / 1048576).toFixed(1) + ' MB)', 'ok');
 }
 
-async function enqueueServerDownload(d, ch) {
-  if (!S.server) { toast('server downloads need the local server (node server.js)', 'err'); return; }
-  let list;
-  try { list = await srcPages(d.source, ch.id); }
-  catch (e) { toast('failed: ' + e.message, 'err'); return; }
-  await fetch('/api/downloads', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      sourceId: d.source.id, sourceName: d.source.name,
-      mangaId: d.mangaId || '', mangaTitle: d.title,
-      chapterId: ch.id, chapterLabel: ch.label, pages: list,
-    }),
-  });
-}
 
 // ------------------------------------------------------------------ library --
 
@@ -424,55 +387,9 @@ function renderLibrary() {
 
 // ---------------------------------------------------------------- downloads --
 
-function stopPolling() { if (S.pollTimer) { clearInterval(S.pollTimer); S.pollTimer = null; } }
-
-async function renderDownloads() {
-  const main = $('#main');
-  main.innerHTML = `<h1>Downloads</h1>
-    <h2>Server queue</h2><div id="dqueue"></div>
-    <h2>Finished on server</h2><div id="dfiles"></div>`;
-  await pollDownloads();
-  S.pollTimer = setInterval(pollDownloads, 2000);
-}
-
-async function pollDownloads() {
-  const q = $('#dqueue'), f = $('#dfiles');
-  if (!q || !f) return;
-  if (!S.server) {
-    q.innerHTML = '<div class="empty">the server-side downloader needs the local server — run <code>node server.js</code> and host this page from it</div>';
-    f.innerHTML = '';
-    return;
-  }
-  let d;
-  try { d = await (await fetch('/api/downloads')).json(); }
-  catch (_) { stopPolling(); return; }
-
-  q.innerHTML = '';
-  if (!d.queue.length) q.innerHTML = '<div class="muted small" style="padding:8px 0">queue is empty — use the “srv” button on a chapter</div>';
-  for (const job of d.queue) {
-    const el = document.createElement('div');
-    el.className = 'job' + (job.status === 'error' ? ' error' : '');
-    el.innerHTML = `
-      <div class="row"><b class="small">${esc(job.manga)}</b><span class="muted small">${esc(job.chapter)}</span>
-      <span class="muted small" style="margin-left:auto">${job.status}${job.error ? ': ' + esc(job.error) : ''}</span></div>
-      <div class="bar"><div style="width:${job.total ? Math.round(100 * job.done / job.total) : 0}%"></div></div>`;
-    q.appendChild(el);
-  }
-
-  f.innerHTML = '';
-  if (!d.files.length) f.innerHTML = '<div class="muted small" style="padding:8px 0">nothing downloaded yet</div>';
-  for (const file of d.files) {
-    const el = document.createElement('div');
-    el.className = 'file';
-    el.innerHTML = `<div class="fn">${esc(file.manga)} / ${esc(file.file.replace(/\.cbz$/, ''))} <span class="muted">(${(file.size / 1048576).toFixed(1)} MB)</span></div>
-      <a href="/api/downloads/file?path=${encodeURIComponent(file.path)}"><button>save</button></a>
-      <button data-del="1">del</button>`;
-    el.querySelector('[data-del]').onclick = async () => {
-      await fetch('/api/downloads?path=' + encodeURIComponent(file.path), { method: 'DELETE' });
-      pollDownloads();
-    };
-    f.appendChild(el);
-  }
+function renderDownloads() {
+  $('#main').innerHTML = `<h1>Downloads</h1>
+    <div class="empty">Downloads are created in your browser. Open a manga, then use the <b>cbz</b> button beside a chapter to save it as an archive. Nothing is sent to or stored on a server.</div>`;
 }
 
 // ----------------------------------------------------------------- settings --
@@ -487,9 +404,8 @@ function renderSettings() {
       <h2>Network</h2>
       <label>backend</label>
       <select id="s-backend">
-        <option value="auto">auto (failover: direct → server → pulsar → wisp)</option>
+        <option value="auto">auto (direct → pulsar → wisp)</option>
         <option value="direct">direct fetch only (CORS-friendly APIs)</option>
-        <option value="server">local server proxy (/p/)</option>
         <option value="pulsar">pulsar tunnel (WebRTC)</option>
         <option value="wisp">wisp relay (websocket)</option>
       </select>
@@ -526,8 +442,8 @@ function renderSettings() {
       <h2>About</h2>
       <div class="statusline" style="margin:0">
         Amalgam is a browser-native merger of four open projects: HakuNeko’s connector
-        architecture, manga-tui’s reading experience, Suwayomi-Server’s local-server shape
-        (library + server-side downloads), and komf’s metadata aggregation.
+        architecture, manga-tui’s reading experience, browser-local library and downloads,
+        and komf’s metadata aggregation.
         Sources: MangaDex, Comick, WeebCentral, any Madara site; metadata: AniList,
         MangaUpdates. Tunnels: Pulsar (recommended) and WISP.
       </div>
@@ -576,7 +492,6 @@ function renderSettings() {
     const out = $('#s-netstatus');
     out.textContent = 'testing…';
     const results = [];
-    results.push('server proxy: ' + (await Net.warmup('server') ? '<b>ok</b>' : '<i>offline</i>'));
     results.push('pulsar: ' + (await Net.warmup('pulsar') ? '<b>ok</b>' : '<i>failed</i>'));
     results.push('wisp: ' + (await Net.warmup('wisp') ? '<b>ok</b>' : '<i>failed</i>'));
     out.innerHTML = results.join(' &nbsp;·&nbsp; ');
@@ -719,7 +634,7 @@ function renderNetline() {
   const el = $('#netline');
   if (!el) return;
   const st = Net.status();
-  const parts = [`mode: <b>${esc(S.settings.backend)}</b>`, `server: ${st.server ? 'yes' : 'no'}`];
+  const parts = [`mode: <b>${esc(S.settings.backend)}</b>`];
   const hosts = Object.entries(st.active || {});
   if (hosts.length) parts.push('via: ' + hosts.slice(0, 3).map(([h, b]) => h.replace(/^www\./, '') + '=' + b).join(' '));
   el.innerHTML = parts.join('<br>');
@@ -737,10 +652,6 @@ async function boot() {
     pulsarPort: S.settings.pulsarPort,
     wispUrl: S.settings.wispUrl,
   });
-  try {
-    const r = await fetch('/api/ping', { signal: AbortSignal.timeout(3000) });
-    S.server = r.ok;
-  } catch (_) { S.server = false; }
   await libLoad();
   renderNetline();
   route();
