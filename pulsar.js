@@ -20,20 +20,29 @@ const CHANNEL_OPEN_TIMEOUT = 10000;
 
 function waitConnected(pc, timeout = CONNECT_TIMEOUT) {
   if (pc.connectionState === 'connected') return Promise.resolve();
-  if (['failed', 'disconnected', 'closed'].includes(pc.connectionState)) {
-    return Promise.reject(new Error('Connection failed: ' + pc.connectionState));
-  }
+  if (['failed', 'closed'].includes(pc.connectionState)) return Promise.reject(new Error('WebRTC connection failed: ' + pc.connectionState));
   return new Promise((resolve, reject) => {
+    let disconnectTimer = 0;
     const done = () => {
       clearTimeout(timer);
+      clearTimeout(disconnectTimer);
       pc.removeEventListener('connectionstatechange', onChange);
     };
-    const timer = setTimeout(() => { done(); reject(new Error('WebRTC connection timed out after ' + timeout + 'ms')); }, timeout);
+    const timer = setTimeout(() => { done(); reject(new Error(`WebRTC connection timed out after ${timeout}ms (${pc.connectionState})`)); }, timeout);
     const onChange = () => {
       if (pc.connectionState === 'connected') { done(); resolve(); }
-      else if (['failed', 'disconnected', 'closed'].includes(pc.connectionState)) { done(); reject(new Error('Connection failed: ' + pc.connectionState)); }
+      else if (['failed', 'closed'].includes(pc.connectionState)) { done(); reject(new Error('WebRTC connection failed: ' + pc.connectionState)); }
+      else if (pc.connectionState === 'disconnected' && !disconnectTimer) {
+        // ICE can report a short-lived disconnected state during candidate checks.
+        disconnectTimer = setTimeout(() => {
+          if (pc.connectionState !== 'connected') { done(); reject(new Error('WebRTC peer stayed disconnected during ICE checks')); }
+        }, 5000);
+      } else if (pc.connectionState === 'connecting' && disconnectTimer) {
+        clearTimeout(disconnectTimer); disconnectTimer = 0;
+      }
     };
     pc.addEventListener('connectionstatechange', onChange);
+    onChange();
   });
 }
 
@@ -166,6 +175,7 @@ export class PulsarTunnel {
   }
 
   async _connect() {
+    if (typeof RTCPeerConnection === 'undefined') throw new Error('WebRTC is unavailable in this browser context');
     this._teardown();
     this._dead = false;
     const pc = new RTCPeerConnection();

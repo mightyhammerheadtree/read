@@ -36,8 +36,8 @@ export function createScope() {
       return instance;
     },
     onCleanup(fn) { if (typeof fn === 'function') cleanups.push(fn); },
-    button(target, { label = '', variant = 'filled', size = 's', onclick, title, disabled = false, className = '' } = {}) {
-      const props = { variant, size, iconType: 'none', children: textSnippet(label) };
+    button(target, { label = '', variant = 'filled', size = 's', square = false, onclick, title, disabled = false, className = '' } = {}) {
+      const props = { variant, size, square, iconType: 'none', children: textSnippet(label) };
       if (onclick) props.onclick = onclick;
       if (title) { props.title = title; props['aria-label'] = title; }
       if (disabled) props.disabled = true;
@@ -47,6 +47,18 @@ export function createScope() {
         for (const name of className.split(/\s+/).filter(Boolean)) node?.classList.add(name);
       }
       return instance;
+    },
+    textField(target, { label = '', value = '', oninput, type = 'text', placeholder = '' } = {}) {
+      const props = { label, value, type };
+      if (oninput) props.oninput = event => oninput(event.target.value, event);
+      if (placeholder) props['aria-label'] = placeholder;
+      return this.mount(M3.TextFieldOutlined, target, props);
+    },
+    select(target, { label = '', options = [], value = '', onchange } = {}) {
+      return this.mount(M3.SelectOutlined, target, {
+        label, options, value,
+        onchange: event => onchange?.(event.target.value, event),
+      });
     },
     card(target, { html = '', onclick, variant = 'filled', className = '', ariaLabel = '' } = {}) {
       const props = { variant, children: rawSnippet(html), onclick };
