@@ -10,7 +10,7 @@ Enable GitHub Pages with the repository's Pages workflow. It publishes the stati
 
 Search uses MangaDex by default. When a manga is opened, b-manga queries the configured chapter sources concurrently, matches their results by title, merges matching chapters, and keeps each provider as a page fallback. Adapters use a common `search → details → pages` contract so providers can be added independently. The source manager caps concurrent provider work to keep large source sets usable.
 
-Built-in adapters include MangaDex, MangaTown, MangaFox/FanFox, Comick, WeebCentral, and Madara sites. Chapter lists default to newest-to-oldest and can be switched to oldest-to-newest in Settings. FanFox reader pages use `/manga/<slug>/cNNN/page.html`; MangaTown page URLs are followed through the chapter's page navigation. Page images are loaded through the network layer.
+Built-in adapters include MangaDex, MangaTown, MangaFox/FanFox, WeebCentral, and custom Madara sites. Chapter lists default to newest-to-oldest and can be switched to oldest-to-newest in Settings. FanFox reader pages use `/manga/<slug>/cNNN/page.html`; MangaTown page URLs are followed through the chapter's page navigation. Page images are loaded through the network layer.
 
 Automatic requests try browser fetch, then Pulsar and Wisp. Browser direct requests are subject to CORS; tunnels use bundled libcurl.js for HTTP/TLS, with Pulsar's WebRTC DataChannel transport and Wisp's WebSocket relay. Relay availability and source-site blocks remain outside the static app's control. Libraries and reading progress are saved in browser local storage. Chapter archives are downloaded client-side as CBZ files.
 

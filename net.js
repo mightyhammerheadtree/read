@@ -59,7 +59,7 @@ const TUNNEL_ONLY_HOSTS = [
   // Page HTML and image CDNs known to reject cross-origin browser reads.
   // Metadata/search APIs are intentionally omitted: try them directly first.
   'uploads.mangadex.org', 'mangadex.network',
-  'mangatown.com', 'weebcentral.com', 'meo.comick.pictures', 'fanfox.net', 'mangafox.me',
+  'mangatown.com', 'weebcentral.com', 'fanfox.net', 'mangafox.me',
 ];
 function isTunnelOnly(url) {
   const host = hostOf(url);

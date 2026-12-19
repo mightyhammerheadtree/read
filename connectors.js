@@ -4,7 +4,6 @@ import { mangatown } from './sources/mangatown.js';
 import { mangadex } from './sources/mangadex.js';
 import { mangafox } from './sources/mangafox.js';
 import { aggregateDetails as mergeProviderDetails, loadChapterFromProviders } from './sources/manager.js';
-import { comick } from './sources/comick.js';
 import { weebcentral } from './sources/weebcentral.js';
 import { makeMadara } from './sources/madara.js';
 import { anilist } from './sources/anilist.js';
@@ -22,12 +21,10 @@ export const BUILTIN_SOURCES = [
   { id: 'mangatown', name: 'MangaTown', engine: 'mangatown' },
   { id: 'mangadex', name: 'MangaDex', engine: 'mangadex' },
   { id: 'mangafox', name: 'MangaFox', engine: 'mangafox' },
-  { id: 'comick', name: 'Comick', engine: 'comick' },
   { id: 'weebcentral', name: 'WeebCentral', engine: 'weebcentral' },
-  { id: 'madara-mangasushi', name: 'MangaSushi', engine: 'madara', base: 'https://mangasushi.org' },
 ];
 
-const engines = { mangatown, mangadex, mangafox, comick, weebcentral };
+const engines = { mangatown, mangadex, mangafox, weebcentral };
 
 export function sources(customSites = []) {
   return BUILTIN_SOURCES.concat(customSites.map(s => ({
