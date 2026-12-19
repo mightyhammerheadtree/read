@@ -12,21 +12,21 @@
 </head>
 <body data-mode="manga">
   <aside id="side" class="bm-sidebar">
-    <a class="bm-brand" href="#/search">b-manga</a>
+    <a class="bm-brand" href="#/search" aria-label="b-manga home" title="b-manga">b</a>
     <nav aria-label="Main navigation">
       <span data-nav-slot="search"></span><span data-nav-slot="library"></span>
-      <span data-nav-slot="downloads"></span><span data-nav-slot="settings"></span>
+      <span data-nav-slot="settings"></span>
     </nav>
-    <div class="bm-sidebar-bottom"><div id="netline"></div>
+    <div class="bm-sidebar-bottom">
       <span id="history-export-slot"></span><span id="history-import-slot"></span>
       <input id="history-import" type="file" accept="application/json,.json" hidden aria-label="Import reading history">
     </div>
   </aside>
   <main class="z-main" id="main" aria-live="polite"></main>
   <section id="reader" hidden aria-label="Manga reader">
-    <div id="reader-top"><button id="r-close" aria-label="Close reader">Close</button><div id="r-title"></div>
-      <div id="r-tools"><select id="r-fit" aria-label="Image fit"><option value="width">Fit width</option><option value="height">Fit height</option><option value="original">Original</option></select>
-        <button id="r-mode"></button><button id="r-dir"></button><button id="r-prev">Previous chapter</button><button id="r-next">Next chapter</button></div>
+    <div id="reader-top"><span id="r-close"></span><div id="r-title"></div>
+      <div id="r-tools"><span id="r-fit-slot"></span>
+        <span id="r-mode"></span><span id="r-dir"></span><span id="r-prev"></span><span id="r-next"></span></div>
     </div><div id="reader-body"><div id="r-pages"></div></div><div id="reader-bottom"><span id="r-count"></span></div>
   </section>
   <div id="b-manga-snackbar-host" aria-live="polite"></div><script type="module" src="./app.js"></script>

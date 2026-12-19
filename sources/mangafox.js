@@ -1,0 +1,142 @@
+import Net from '../net.js';
+import { firstImgUrl, textOf } from './shared.js';
+
+const FOX = 'https://fanfox.net';
+const PAGE_LIMIT = 300;
+
+function absolute(value, base) {
+  if (!value) return '';
+  try { return new URL(value, base).href; } catch { return ''; }
+}
+
+function mangaSlug(url) {
+  try { return new URL(url, FOX).pathname.match(/^\/manga\/([^/]+)\/?/i)?.[1] || ''; }
+  catch { return ''; }
+}
+
+function resultTitle(anchor) {
+  const img = anchor.querySelector('img');
+  return textOf(anchor.querySelector('.title, .manga-title, h3, h4')) ||
+    textOf(anchor) || img?.getAttribute('alt') || img?.getAttribute('title') || '';
+}
+
+function imageFromPage(doc, pageUrl) {
+  const candidates = [
+    '#image', '#image img', '#reader img', '.reader-main img', '.reader-main-wr img',
+    '.comic_wraCon img', '.read_img img', '.reader img', '.manga-reader img',
+    'img[data-original]', 'img[data-src]',
+  ];
+  for (const selector of candidates) {
+    const img = doc.querySelector(selector);
+    if (!img) continue;
+    const raw = img.getAttribute('data-original') || img.getAttribute('data-src') || img.getAttribute('src');
+    const url = absolute(raw, pageUrl);
+    if (url && /\.(?:jpe?g|png|webp|gif)(?:[?#]|$)/i.test(url)) return url;
+  }
+  // Some reader templates store the page URL in inline script configuration.
+  const html = doc.documentElement?.innerHTML || '';
+  const matches = html.match(/https?:\\?\/\\?\/[^"'\s<>]+?\.(?:jpe?g|png|webp|gif)(?:\?[^"'\s<>]*)?/ig) || [];
+  return matches.map(url => url.replace(/\\\//g, '/')).find(url => /(?:mangafox|fanfox|img|image|reader)/i.test(url)) || '';
+}
+
+function pageCount(doc, chapterBase) {
+  const pages = [...doc.querySelectorAll('#pageMenu option, #pageSelect option, select[name*="page"] option, .page-select option')]
+    .map(option => Number(option.value || option.textContent.match(/\d+/)?.[0]))
+    .filter(Number.isFinite);
+  if (pages.length) return Math.max(...pages);
+  const links = [...doc.querySelectorAll('a[href]')]
+    .map(a => new URL(a.href, FOX).pathname)
+    .filter(path => !chapterBase || path.startsWith(chapterBase))
+    .map(path => path.match(/\/c[^/]+\/(\d+)\.html$/i)?.[1])
+    .filter(Boolean).map(Number);
+  return links.length ? Math.max(...links) : 0;
+}
+
+export const mangafox = {
+  async search(query, page = 1) {
+    // FanFox uses a plain name search and exposes manga detail URLs under /manga/<slug>/.
+    const url = `${FOX}/search?name=${encodeURIComponent(query)}${page > 1 ? `&page=${page}` : ''}`;
+    const doc = await Net.getDOM(url, { referer: FOX + '/' });
+    const results = [];
+    const seen = new Set();
+    for (const anchor of doc.querySelectorAll('a[href*="/manga/"]')) {
+      const target = new URL(anchor.getAttribute('href') || '', url);
+      const slug = mangaSlug(target.href);
+      if (!slug || /\/c[^/]+\//i.test(target.pathname) || seen.has(slug)) continue;
+      const title = resultTitle(anchor).replace(/\s+/g, ' ').trim();
+      if (!title) continue;
+      const card = anchor.closest('li, .manga-list, .manga, .list-story-item, .item') || anchor;
+      const cover = absolute(firstImgUrl(card) || firstImgUrl(anchor), url) || null;
+      seen.add(slug);
+      results.push({ id: `${FOX}/manga/${slug}/`, title, cover });
+    }
+    return results;
+  },
+
+  async details(id) {
+    const url = absolute(id.startsWith('http') ? id : `/manga/${id}/`, FOX);
+    if (!url) throw new Error('Invalid FanFox manga URL');
+    const doc = await Net.getDOM(url, { referer: FOX + '/' });
+    const slug = mangaSlug(url);
+    const chapters = [];
+    const seen = new Set();
+    for (const anchor of doc.querySelectorAll('a[href*="/manga/"][href*="/c"]')) {
+      const chapterUrl = absolute(anchor.getAttribute('href'), url);
+      const parsed = new URL(chapterUrl);
+      const match = parsed.pathname.match(/^\/manga\/([^/]+)\/(c[^/]+)\/(\d+)\.html$/i);
+      if (!match || match[1] !== slug) continue;
+      const chapterId = `${parsed.origin}/manga/${match[1]}/${match[2]}/1.html`;
+      if (seen.has(chapterId)) continue;
+      seen.add(chapterId);
+      const rawLabel = (textOf(anchor) || anchor.getAttribute('title') || match[2]).replace(/\s+/g, ' ').trim();
+      const numberMatch = match[2].match(/^c(\d+(?:\.\d+)?)/i) || rawLabel.match(/(?:chapter|ch\.?\s*)(\d+(?:\.\d+)?)/i);
+      const number = numberMatch ? Number(numberMatch[1]) : NaN;
+      const label = /chapter|ch\.?/i.test(rawLabel) ? rawLabel : `Ch.${rawLabel.replace(/^c/i, '')}`;
+      chapters.push({ id: chapterId, number, label, date: '', url: chapterId });
+    }
+    const cover = absolute(firstImgUrl(doc.querySelector('.detail_info, .detail, #detail, .manga-info, .detail-box')), url) || null;
+    const title = textOf(doc.querySelector('h1, .detail-title, #title, .detail-info h2')) ||
+      textOf(doc.querySelector('title')).replace(/\s*[-|].*$/, '') || slug;
+    return {
+      title, cover,
+      description: textOf(doc.querySelector('.detail_info .summary, .detail-summary, .detail-info .content, #content')),
+      status: textOf(doc.querySelector('.detail-info .status, .detail_info .status')),
+      authors: [], genres: [], chapters,
+    };
+  },
+
+  async pages(chapterUrl) {
+    let first = absolute(chapterUrl, FOX);
+    if (!first) throw new Error('Invalid FanFox chapter URL');
+    const base = new URL(first);
+    const chapterPath = base.pathname.match(/^(.*\/c[^/]+\/)(\d+)\.html$/i);
+    if (!chapterPath) throw new Error('FanFox chapter URL should end in /cNNN/page.html');
+    const basePath = chapterPath[1];
+    let current = Number(chapterPath[2]);
+    const doc = await Net.getDOM(first, { referer: FOX + '/' });
+    let total = pageCount(doc, basePath);
+    const pages = [];
+    const seen = new Set();
+    for (let i = current; i <= PAGE_LIMIT; i++) {
+      const pageUrl = `${base.origin}${basePath}${i}.html`;
+      let pageDoc = i === current ? doc : null;
+      if (!pageDoc) {
+        try { pageDoc = await Net.getDOM(pageUrl, { referer: first }); }
+        catch (error) { if (i > current) break; throw error; }
+      }
+      const image = imageFromPage(pageDoc, pageUrl);
+      if (!image || seen.has(image)) break;
+      seen.add(image);
+      pages.push({ url: image, referer: pageUrl });
+      total = Math.max(total, pageCount(pageDoc, basePath));
+      if (total && i >= total) break;
+      if (!total && i === current && pages.length === 1) {
+        // Sequential page URLs are used by FanFox; probe the next page until it
+        // stops returning a reader image, with a hard cap for malformed pages.
+        continue;
+      }
+    }
+    if (!pages.length) throw new Error('FanFox reader image was not found on the chapter page');
+    return pages;
+  },
+};

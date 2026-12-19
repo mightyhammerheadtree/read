@@ -1,6 +1,6 @@
-# Amalgam
+# b-manga
 
-A browser-only manga reader designed for static hosting. The site is served from the repository root and can be deployed to GitHub Pages; it does not require Node.js or any application server. App assets use relative paths so the site works from a GitHub Pages project path such as `/read/`.
+A browser-only manga reader designed for static hosting. The site is served from the repository root and can be deployed to GitHub Pages; it does not require Node.js or an application server. App assets use relative paths so the site works from a GitHub Pages project path such as `/read/`.
 
 ## Deploy
 
@@ -8,15 +8,17 @@ Enable GitHub Pages with the repository's Pages workflow. It publishes the stati
 
 ## Sources and networking
 
-Automatic requests try browser fetch, then Pulsar and Wisp. Browser direct requests are subject to CORS; tunnels use bundled libcurl.js for HTTP/TLS, with Pulsar's WebRTC DataChannel transport and Wisp's WebSocket relay. You can configure relay endpoints in Settings. HTTP blocks and transient errors trigger failover. Relay availability and source-site blocks remain outside the static app's control.
+Search uses MangaDex by default. When a manga is opened, b-manga queries the configured chapter sources concurrently, matches their results by title, merges matching chapters, and keeps each provider as a page fallback. Adapters use a common `search → details → pages` contract so providers can be added independently. The source manager caps concurrent provider work to keep large source sets usable.
 
-MangaTown is first-listed in the source picker; MangaDex remains the default search source to preserve its broader title results. Comick, WeebCentral, and Madara sites are also available. Chapter lists default to newest-to-oldest and can be switched to oldest-to-newest in Settings. MangaTown's `/c015/4.html`-style page URLs are followed through the chapter's page navigation and each page image is loaded through the selected network backend. Libraries and reading progress are saved in the browser's local storage. Chapter archives are downloaded client-side as CBZ files.
+Built-in adapters include MangaDex, MangaTown, MangaFox/FanFox, Comick, WeebCentral, and Madara sites. Chapter lists default to newest-to-oldest and can be switched to oldest-to-newest in Settings. FanFox reader pages use `/manga/<slug>/cNNN/page.html`; MangaTown page URLs are followed through the chapter's page navigation. Page images are loaded through the network layer.
+
+Automatic requests try browser fetch, then Pulsar and Wisp. Browser direct requests are subject to CORS; tunnels use bundled libcurl.js for HTTP/TLS, with Pulsar's WebRTC DataChannel transport and Wisp's WebSocket relay. Relay availability and source-site blocks remain outside the static app's control. Libraries and reading progress are saved in browser local storage. Chapter archives are downloaded client-side as CBZ files.
 
 ## Project contents
 
 - `index.html`, `app.js`, `app.css`: static application
 - `connectors.js`: source registry and dispatch
-- `sources/`: one adapter module per manga source (MangaTown, MangaDex, Comick, WeebCentral, Madara) and metadata provider
+- `sources/`: individual source adapters and the shared provider manager (`sources/manager.js`)
 - `net.js`, `pulsar.js`: browser networking and tunnel transports
 - `vendor/`: bundled libcurl.js JavaScript and WebAssembly
 - `.github/workflows/pages.yml`: GitHub Pages deployment
