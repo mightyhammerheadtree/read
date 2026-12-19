@@ -105,18 +105,18 @@ export const mangafox = {
     };
   },
 
-  async pages(chapterUrl) {
-    let first = absolute(chapterUrl, FOX);
+  async *iteratePages(chapterUrl) {
+    const first = absolute(chapterUrl, FOX);
     if (!first) throw new Error('Invalid FanFox chapter URL');
     const base = new URL(first);
     const chapterPath = base.pathname.match(/^(.*\/c[^/]+\/)(\d+)\.html$/i);
     if (!chapterPath) throw new Error('FanFox chapter URL should end in /cNNN/page.html');
     const basePath = chapterPath[1];
-    let current = Number(chapterPath[2]);
+    const current = Number(chapterPath[2]);
     const doc = await Net.getDOM(first, { referer: FOX + '/' });
     let total = pageCount(doc, basePath);
-    const pages = [];
     const seen = new Set();
+    let count = 0;
     for (let i = current; i <= PAGE_LIMIT; i++) {
       const pageUrl = `${base.origin}${basePath}${i}.html`;
       let pageDoc = i === current ? doc : null;
@@ -126,17 +126,16 @@ export const mangafox = {
       }
       const image = imageFromPage(pageDoc, pageUrl);
       if (!image || seen.has(image)) break;
-      seen.add(image);
-      pages.push({ url: image, referer: pageUrl });
+      seen.add(image); count++;
+      yield { url: image, referer: pageUrl };
       total = Math.max(total, pageCount(pageDoc, basePath));
       if (total && i >= total) break;
-      if (!total && i === current && pages.length === 1) {
-        // Sequential page URLs are used by FanFox; probe the next page until it
-        // stops returning a reader image, with a hard cap for malformed pages.
-        continue;
-      }
     }
-    if (!pages.length) throw new Error('FanFox reader image was not found on the chapter page');
+    if (!count) throw new Error('FanFox reader image was not found on the chapter page');
+  },
+  async pages(chapterUrl) {
+    const pages = [];
+    for await (const page of this.iteratePages(chapterUrl)) pages.push(page);
     return pages;
   },
 };

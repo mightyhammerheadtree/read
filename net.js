@@ -26,6 +26,7 @@ export const Net = {
   _tunnel: null,              // PulsarTunnel
   _sticky: new Map(),         // host -> backend that worked recently
   _imgCache: new Map(),       // url -> blobUrl (bounded)
+  _imgInflight: new Map(),    // url -> shared image request
   _testErrors: {},
   onStatus: null,             // callback(status snapshot) for the UI
 };
@@ -59,7 +60,7 @@ const TUNNEL_ONLY_HOSTS = [
   // Page HTML and image CDNs known to reject cross-origin browser reads.
   // Metadata/search APIs are intentionally omitted: try them directly first.
   'uploads.mangadex.org', 'mangadex.network',
-  'mangatown.com', 'weebcentral.com', 'fanfox.net', 'mangafox.me',
+  'weebcentral.com', 'fanfox.net', 'mangafox.me',
 ];
 function isTunnelOnly(url) {
   const host = hostOf(url);
@@ -276,28 +277,38 @@ export async function getDOM(url, opts = {}) {
 
 // Fetch an image through the active backend and return a blob: URL.
 export async function loadImage(url, referer) {
-  if (Net._imgCache.has(url)) return Net._imgCache.get(url);
-  const blobUrl = await tryChain(url, { referer, timeout: 60000 }, async (res, b) => {
+  if (Net._imgCache.has(url)) {
+    const cached = Net._imgCache.get(url);
+    Net._imgCache.delete(url);
+    Net._imgCache.set(url, cached);
+    return cached;
+  }
+  if (Net._imgInflight.has(url)) return Net._imgInflight.get(url);
+  const request = tryChain(url, { referer, timeout: 60000 }, async (res, b) => {
     if (res.status >= 400) {
       const err = new FinalError('HTTP ' + res.status + ' loading image via ' + b);
       if (res.status === 403 || res.status === 407 || res.status === 408 || res.status === 429 || res.status >= 500) err.final = false;
       throw err;
     }
     const ct = res.headers && res.headers.get ? (res.headers.get('content-type') || '') : '';
-    if (ct && !ct.startsWith('image') && !ct.startsWith('application/octet-stream')) {
-      throw new Error('not an image via ' + b + ' (' + ct + ')');
-    }
+    if (ct && !ct.startsWith('image') && !ct.startsWith('application/octet-stream')) throw new Error('not an image via ' + b + ' (' + ct + ')');
     const buf = await res.arrayBuffer();
     if (buf.byteLength < 100) throw new Error('suspiciously small image via ' + b);
     return URL.createObjectURL(new Blob([buf], { type: ct.startsWith('image') ? ct : 'image/jpeg' }));
   });
-  Net._imgCache.set(url, blobUrl);
-  if (Net._imgCache.size > 400) {
-    const first = Net._imgCache.keys().next().value;
-    URL.revokeObjectURL(Net._imgCache.get(first));
-    Net._imgCache.delete(first);
+  Net._imgInflight.set(url, request);
+  try {
+    const blobUrl = await request;
+    Net._imgCache.set(url, blobUrl);
+    while (Net._imgCache.size > 120) {
+      const first = Net._imgCache.keys().next().value;
+      URL.revokeObjectURL(Net._imgCache.get(first));
+      Net._imgCache.delete(first);
+    }
+    return blobUrl;
+  } finally {
+    Net._imgInflight.delete(url);
   }
-  return blobUrl;
 }
 
 // Reconfigure at runtime (Settings view).

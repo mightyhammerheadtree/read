@@ -3,7 +3,7 @@
 import { mangatown } from './sources/mangatown.js';
 import { mangadex } from './sources/mangadex.js';
 import { mangafox } from './sources/mangafox.js';
-import { aggregateDetails as mergeProviderDetails, loadChapterFromProviders } from './sources/manager.js';
+import { aggregateDetails as mergeProviderDetails, loadChapterFromProviders, streamChapterFromProviders } from './sources/manager.js';
 import { weebcentral } from './sources/weebcentral.js';
 import { makeMadara } from './sources/madara.js';
 import { anilist } from './sources/anilist.js';
@@ -48,8 +48,12 @@ export async function aggregateSourceDetails(primarySource, mangaId, catalog, ti
   return mergeProviderDetails({ primarySource: source, mangaId, sourceCatalog: catalog, titleHint });
 }
 
-export async function loadSourcePages(chapter, catalog) {
-  return loadChapterFromProviders(chapter, catalog);
+export async function loadSourcePages(chapter, catalog, preferredSource = 'mangatown') {
+  return loadChapterFromProviders(chapter, catalog, preferredSource);
+}
+
+export function streamSourcePages(chapter, catalog, preferredSource = 'mangatown') {
+  return streamChapterFromProviders(chapter, catalog, preferredSource);
 }
 
 export async function search(source, query, page = 1) {

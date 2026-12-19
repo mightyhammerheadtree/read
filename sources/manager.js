@@ -114,23 +114,40 @@ export async function aggregateDetails({ primarySource, mangaId, sourceCatalog, 
   };
 }
 
-/** Try the providers attached to a merged chapter in order, returning page rows
- * in the common {url,referer} format. Errors from one host don't block others.
+/** Stream page records from providers in preferred order. MangaDex is deliberately
+ * metadata-only: its chapters may help identify a page slot, but never fetch images.
  */
-export async function loadChapterFromProviders(chapter, sourceCatalog) {
-  const variants = chapter.variants?.length ? chapter.variants : [{ sourceId: chapter.sourceId, id: chapter.id }];
+export async function* streamChapterFromProviders(chapter, sourceCatalog, preferredSource = 'mangatown') {
+  const variants = (chapter.variants?.length ? chapter.variants : [{ sourceId: chapter.sourceId, id: chapter.id }])
+    .filter(variant => variant.sourceId !== 'mangadex')
+    .sort((a, b) => Number(b.sourceId === preferredSource) - Number(a.sourceId === preferredSource));
   let lastError;
   for (const variant of variants) {
     const provider = sourceCatalog.find(source => source.id === variant.sourceId);
     if (!provider) continue;
+    let yielded = 0;
     try {
-      const pages = await provider.adapter.pages(variant.id);
-      if (Array.isArray(pages) && pages.length) return pages;
+      const pageRows = provider.adapter.iteratePages
+        ? provider.adapter.iteratePages(variant.id)
+        : await provider.adapter.pages(variant.id);
+      for await (const page of pageRows) {
+        if (!page?.url) continue;
+        yielded++;
+        yield page;
+      }
+      if (yielded) return;
       throw new Error(`${provider.name} returned no page images`);
     } catch (error) {
       lastError = error;
-      console.warn(`${provider.name} page provider failed; trying next variant`, error);
+      if (yielded) throw error; // Once streaming starts, don't silently duplicate a partial chapter.
+      console.warn(`${provider.name} page provider failed before its first page; trying the next provider`, error);
     }
   }
-  throw lastError || new Error('No page providers are available for this chapter');
+  throw lastError || new Error('No non-MangaDex page providers are available for this chapter');
+}
+
+export async function loadChapterFromProviders(chapter, sourceCatalog, preferredSource = 'mangatown') {
+  const pages = [];
+  for await (const page of streamChapterFromProviders(chapter, sourceCatalog, preferredSource)) pages.push(page);
+  return pages;
 }

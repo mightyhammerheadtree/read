@@ -49,14 +49,13 @@ export const mangatown = {
       status: '', authors: [], genres: [], chapters,
     };
   },
-  async pages(chapterUrl) {
+  async *iteratePages(chapterUrl) {
     let url = chapterUrl.startsWith('http') ? chapterUrl : new URL(chapterUrl, MT).href;
     // MangaTown represents every page as a separate document, e.g. /c015/4.html.
-    // Start from page 1 when the chapter listing only gives the chapter directory.
     if (/\/c[^/]+\/$/i.test(new URL(url).pathname)) url += '1.html';
-    const pages = [];
     const seen = new Set();
     const chapterBase = new URL(url).pathname.match(/^(.*\/c[^/]+\/)/i)?.[1];
+    let count = 0;
     for (let i = 0; url && i < 300 && !seen.has(url); i++) {
       seen.add(url);
       const doc = await Net.getDOM(url, { referer: MT + '/' });
@@ -67,7 +66,7 @@ export const mangatown = {
         const embedded = html.match(/(?:image|pic)(?:_url|_src|url)?\s*[:=]\s*["'](https?:[^"']+\.(?:jpe?g|png|webp)(?:\?[^"']*)?)["']/i);
         src = embedded && embedded[1];
       }
-      if (src) pages.push({ url: new URL(src, url).href, referer: url });
+      if (src) { count++; yield { url: new URL(src, url).href, referer: url }; }
 
       const nextNumber = Number(new URL(url).pathname.match(/\/(\d+)\.html$/)?.[1] || 0);
       const candidates = [...doc.querySelectorAll('a[href], select option')]
@@ -84,7 +83,11 @@ export const mangatown = {
       }
       url = candidates[0]?.href || '';
     }
-    if (!pages.length) throw new Error('MangaTown did not expose a reader image on the chapter page.');
+    if (!count) throw new Error('MangaTown did not expose a reader image on the chapter page.');
+  },
+  async pages(chapterUrl) {
+    const pages = [];
+    for await (const page of this.iteratePages(chapterUrl)) pages.push(page);
     return pages;
   },
 };

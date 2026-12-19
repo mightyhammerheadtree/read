@@ -4,7 +4,7 @@
 // All source requests use browser fetch with Pulsar/WISP tunnel fallbacks.
 
 import Net from './net.js';
-import { sources, sourceCatalog, aggregateSourceDetails, loadSourcePages, search as srcSearch, metaLookup } from './connectors.js';
+import { sources, sourceCatalog, aggregateSourceDetails, loadSourcePages, streamSourcePages, search as srcSearch, metaLookup } from './connectors.js';
 import { makeZip, saveBlob } from './zip.js';
 import { createScope, showSnackbar } from './m3-ui.js';
 
@@ -22,6 +22,7 @@ const DEFAULTS = {
   fit: 'width', mode: 'strip', dir: 'ltr',
   lastSource: 'mangadex',
   chapterOrder: 'desc', // desc = newest to oldest
+  preferredSource: 'mangatown',
 };
 
 const S = {
@@ -36,6 +37,7 @@ const S = {
 let viewScope = createScope();
 let headerScope = createScope();
 let searchCardScope = null;
+let searchPagerScope = null;
 let readerScope = null;
 let pageNavScope = null;
 let progressSaveTimer = 0;
@@ -52,6 +54,8 @@ function loadSettings() {
   S.settings.lastSource = 'mangadex';
   if (!['asc', 'desc'].includes(S.settings.chapterOrder)) S.settings.chapterOrder = 'desc';
   if (!Array.isArray(S.settings.customSites)) S.settings.customSites = [];
+  const pageSources = sources(S.settings.customSites).filter(source => source.id !== 'mangadex');
+  if (!pageSources.some(source => source.id === S.settings.preferredSource)) S.settings.preferredSource = 'mangatown';
 }
 function saveSettings() { localStorage.setItem('amalgam', JSON.stringify(S.settings)); }
 
@@ -137,7 +141,8 @@ function allSourceProviders() {
   return providerCatalog;
 }
 function sourceById(id) { return allSources().find(s => s.id === id) || null; }
-function pagesForChapter(chapter) { return loadSourcePages(chapter, allSourceProviders()); }
+function pagesForChapter(chapter) { return loadSourcePages(chapter, allSourceProviders(), S.settings.preferredSource); }
+function streamPagesForChapter(chapter) { return streamSourcePages(chapter, allSourceProviders(), S.settings.preferredSource); }
 
 async function loadImageInto(img, url) {
   if (!url) return;
@@ -198,7 +203,12 @@ window.addEventListener('hashchange', route);
 async function renderSearch() {
   searchCardScope?.destroy();
   searchCardScope = createScope();
-  viewScope.onCleanup(() => searchCardScope?.destroy());
+  searchPagerScope?.destroy();
+  searchPagerScope = createScope();
+  viewScope.onCleanup(() => {
+    searchCardScope?.destroy();
+    searchPagerScope?.destroy();
+  });
   const main = $('#main');
   main.innerHTML = `
     <div class="searchbar">
@@ -216,7 +226,13 @@ async function renderSearch() {
   const run = async (reset = true) => {
     S.search.query = queryInput?.value.trim() || '';
     if (!S.search.query) return;
-    if (reset) { S.search.page = 1; S.search.results = []; }
+    if (reset) {
+      S.search.page = 1;
+      S.search.results = [];
+      $('#results')?.replaceChildren();
+      searchCardScope?.destroy();
+      searchCardScope = createScope();
+    }
     await doSearch();
   };
 
@@ -242,10 +258,9 @@ async function doSearch() {
 function renderSearchResults() {
   const grid = $('#results'), empty = $('#sempty'), pager = $('#spager');
   if (!grid) return;
-  searchCardScope?.destroy();
-  searchCardScope = createScope();
-  grid.innerHTML = '';
-  for (const r of S.search.results) {
+  if (!searchCardScope) searchCardScope = createScope();
+  for (let index = grid.childElementCount; index < S.search.results.length; index++) {
+    const r = S.search.results[index];
     const card = document.createElement('article');
     card.className = 'bm-search-card';
     const host = document.createElement('span');
@@ -274,11 +289,13 @@ function renderSearchResults() {
   }
   empty.hidden = !!S.search.results.length || !S.search.query;
   empty.textContent = S.search.loading ? 'searching…' : (S.search.query ? 'nothing found' : 'search a title to begin');
-  pager.innerHTML = '';
+  searchPagerScope?.destroy();
+  searchPagerScope = createScope();
+  pager.replaceChildren();
   if (S.search.results.length) {
     const more = document.createElement('span');
     pager.appendChild(more);
-    viewScope.button(more, {
+    searchPagerScope.button(more, {
       label: S.search.loading ? 'Loading…' : 'Load more', variant: 'outlined', size: 'm', disabled: S.search.loading,
       onclick: () => { S.search.page++; doSearch(); },
     });
@@ -511,6 +528,7 @@ function renderSettings() {
       <h2>Network</h2>
       <span id="s-backend-slot"></span>
       <span id="s-chapter-order-slot"></span>
+      <span id="s-preferred-source-slot"></span>
       <span id="s-pip-slot"></span><span id="s-pport-slot"></span><span id="s-wisp-slot"></span>
       <div class="row"><span id="s-apply"></span><span id="s-test"></span></div>
       <div class="statusline" id="s-netstatus"></div>
@@ -542,7 +560,12 @@ function renderSettings() {
   viewScope.select($('#s-chapter-order-slot'), {
     label: 'Chapter order', value: st.chapterOrder,
     options: [{ value: 'desc', text: 'Newest to oldest' }, { value: 'asc', text: 'Oldest to newest' }],
-    onchange: value => { st.chapterOrder = value; saveSettings(); toast('chapter order saved; reopen a manga to apply it'); },
+    onchange: value => { st.chapterOrder = value; saveSettings(); toast('Chapter order saved'); },
+  });
+  viewScope.select($('#s-preferred-source-slot'), {
+    label: 'Preferred page source', value: st.preferredSource,
+    options: allSources().filter(source => source.id !== 'mangadex').map(source => ({ value: source.id, text: source.name })),
+    onchange: value => { st.preferredSource = value; saveSettings(); toast(`Page source preference set to ${sourceById(value)?.name || value}`); },
   });
   viewScope.textField($('#s-pip-slot'), { label: 'Pulsar server IP', value: st.pulsarHost });
   viewScope.textField($('#s-pport-slot'), { label: 'Pulsar port', value: String(st.pulsarPort) });
@@ -709,8 +732,12 @@ async function loadReaderPages() {
   R.error = '';
   renderReaderPages();
   try {
-    R.pages = await pagesForChapter(R.d.chapters[R.idx], R.d);
-    if (!Array.isArray(R.pages) || !R.pages.length) throw new Error('the source returned no page images');
+    for await (const page of streamPagesForChapter(R.d.chapters[R.idx])) {
+      if (S.reader !== R) return;
+      R.pages.push(page);
+      renderReaderPages();
+    }
+    if (!R.pages.length) throw new Error('the source returned no page images');
   } catch (e) {
     R.error = e.message || String(e);
     toast('failed to load pages: ' + R.error, 'err');
