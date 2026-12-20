@@ -1,5 +1,6 @@
 // Source registry and metadata aggregation. Each manga source is isolated in
 // ./sources so its search, details, and page parsing can evolve independently.
+import Net from './net.js';
 import { mangatown } from './sources/mangatown.js';
 import { mangafox } from './sources/mangafox.js';
 import { aggregateDetails as mergeProviderDetails, loadChapterFromProviders, streamChapterFromProviders } from './sources/manager.js';
@@ -7,6 +8,25 @@ import { weebcentral } from './sources/weebcentral.js';
 import { makeMadara } from './sources/madara.js';
 import { anilist } from './sources/anilist.js';
 import { mangaupdates } from './sources/mangaupdates.js';
+
+export async function mangaDexMetadata(title) {
+  if (!title) return null;
+  const params = new URLSearchParams({ title, limit: '5', 'includes[]': 'cover_art' });
+  for (const rating of ['safe', 'suggestive', 'erotica']) params.append('contentRating[]', rating);
+  const { data = [] } = await Net.getJSON(`https://api.mangadex.org/manga?${params}`);
+  const manga = data[0];
+  if (!manga) return null;
+  const attr = manga.attributes || {};
+  const description = attr.description?.en || Object.values(attr.description || {})[0] || '';
+  const coverName = manga.relationships?.find(rel => rel.type === 'cover_art')?.attributes?.fileName;
+  return {
+    title: Object.values(attr.title || {})[0] || title,
+    description,
+    cover: coverName ? `https://uploads.mangadex.org/covers/${manga.id}/${coverName}` : null,
+    status: attr.status || '',
+    year: attr.year || '',
+  };
+}
 
 export async function metaLookup(title) {
   const [a, mu] = await Promise.all([
