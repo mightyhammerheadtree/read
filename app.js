@@ -26,6 +26,7 @@ const DEFAULTS = {
 
 const S = {
   settings: JSON.parse(JSON.stringify(DEFAULTS)),
+  history: {},
   detail: null,
   reader: null,
   selectedTitle: '',
@@ -34,6 +35,7 @@ const S = {
 
 let viewScope = createScope();
 let headerScope = createScope();
+let settingsScope = null;
 let searchCardScope = null;
 let searchPagerScope = null;
 let readerScope = null;
@@ -50,6 +52,20 @@ function loadSettings() {
   if (!pageSources.some(source => source.id === S.settings.preferredSource)) S.settings.preferredSource = 'mangatown';
 }
 function saveSettings() { localStorage.setItem('amalgam', JSON.stringify(S.settings)); }
+const historyKey = (sourceId, mangaId) => `${sourceId}:${mangaId}`;
+function loadHistory() {
+  const normalize = item => ({ ...item, chapterId: item.chapterId || item.progress?.chapterId, chapterSourceId: item.chapterSourceId || item.progress?.sourceId, chapterLabel: item.chapterLabel || item.progress?.label, page: item.page ?? item.progress?.page ?? 0, pageCount: item.pageCount ?? item.progress?.pageCount ?? 0 });
+  try { const data = JSON.parse(localStorage.getItem('b-manga-reading-history') || '{}'); S.history = Array.isArray(data) ? Object.fromEntries(data.filter(item => item?.sourceId && item?.mangaId).map(item => [historyKey(item.sourceId, item.mangaId), normalize(item)])) : data && typeof data === 'object' ? data : {}; }
+  catch { S.history = {}; }
+  S.history = Object.fromEntries(Object.entries(S.history).filter(([, item]) => item?.sourceId && item?.mangaId).map(([key, item]) => [key, normalize(item)]));
+}
+function saveHistory(d, chapter, page = 0, pageCount = 0) {
+  const key = historyKey(d.source.id, d.mangaId || d.id);
+  S.history[key] = { ...S.history[key], sourceId: d.source.id, sourceName: d.source.name, mangaId: d.mangaId || d.id, title: d.title, cover: d.cover, chapterId: chapter.id, chapterSourceId: chapter.sourceId || d.source.id, chapterLabel: chapter.label, page, pageCount, updatedAt: Date.now() };
+  const recent = Object.entries(S.history).sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0)).slice(0, 100);
+  S.history = Object.fromEntries(recent);
+  try { localStorage.setItem('b-manga-reading-history', JSON.stringify(S.history)); } catch {}
+}
 
 function toast(msg, type = '') {
   showSnackbar(type === 'err' ? `⚠ ${msg}` : msg);
@@ -89,45 +105,33 @@ async function loadImageInto(img, url) {
 
 // ------------------------------------------------------------------ router ---
 
-const views = { search: renderSearch, settings: renderSettings, manga: renderDetail };
+function renderHeader() {
+  headerScope.destroy(); headerScope = createScope();
+  headerScope.button($('#brand-slot'), { label: 'b', title: 'Toggle settings', variant: 'filled', square: true, className: 'bm-brand', onclick: () => setSettingsOpen($('#settings-drawer').hidden) });
+  $('#settings-backdrop').onclick = () => setSettingsOpen(false);
+  document.addEventListener('keydown', event => { if (event.key === 'Escape') setSettingsOpen(false); });
+}
 
-function renderSidebar(active) {
-  headerScope.destroy();
-  headerScope = createScope();
-  const nav = [
-    ['search', 'Search', '⌕'], ['settings', 'Settings', '⚙'],
-  ];
-  for (const [id, label, icon] of nav) {
-    const slot = $(`[data-nav-slot="${id}"]`);
-    if (!slot) continue;
-    slot.replaceChildren();
-    headerScope.button(slot, {
-      label: icon, title: label,
-      variant: active === id ? 'filled' : 'text',
-      size: 'm', square: true, className: `bm-sidebar-action${active === id ? ' is-active' : ''}`,
-      onclick: () => { location.hash = `#/${id}`; },
-    });
-  }
+function setSettingsOpen(open) {
+  $('#settings-drawer').hidden = !open;
+  $('#settings-backdrop').hidden = !open;
+  if (open) renderSettings();
+  else { settingsScope?.destroy(); settingsScope = null; $('#settings-content').replaceChildren(); }
 }
 
 function route() {
-  const hash = location.hash.replace(/^#\/?/, '') || 'search';
-  const [name, a, b] = hash.split('/');
-  const view = views[name] ? name : 'search';
-  if (view !== 'manga') S.selectedTitle = '';
-  viewScope.destroy();
-  viewScope = createScope();
+  const [name, a, b] = (location.hash.replace(/^#\/?/, '') || 'search').split('/');
+  const isDetail = name === 'manga';
+  setSettingsOpen(name === 'settings');
+  if (!isDetail) S.selectedTitle = '';
+  viewScope.destroy(); viewScope = createScope();
+  searchCardScope?.destroy(); searchCardScope = null;
+  searchPagerScope?.destroy(); searchPagerScope = null;
   readerScope?.destroy(); readerScope = null;
   pageNavScope?.destroy(); pageNavScope = null;
-  renderSidebar(view);
   $('#reader').hidden = true;
-  if (view === 'manga') {
-    const sourceId = decodeURIComponent(a || '');
-    const mangaId = decodeURIComponent(b || '');
-    renderDetail(sourceId, mangaId);
-  } else {
-    views[view]();
-  }
+  if (isDetail) renderDetail(decodeURIComponent(a || ''), decodeURIComponent(b || ''));
+  else renderSearch();
 }
 
 window.addEventListener('hashchange', route);
@@ -149,6 +153,7 @@ async function renderSearch() {
       <span class="m3-search-field" id="q-field"></span>
       <span id="go-slot"></span>
     </div>
+    <section class="recent-section"><h2>Recently viewed</h2><div class="grid" id="recent-grid"></div><div class="empty" id="recent-empty" hidden></div></section>
     <div class="grid" id="results"></div>
     <div class="empty" id="sempty" hidden></div>
     <div class="pager" id="spager"></div>`;
@@ -172,6 +177,7 @@ async function renderSearch() {
 
   viewScope.button($('#go-slot'), { label: 'Search', variant: 'filled', size: 'm', onclick: () => run(true) });
   queryInput?.addEventListener('keydown', e => { if (e.key === 'Enter') run(true); });
+  renderRecentlyViewed();
   renderSearchResults();
 }
 
@@ -286,11 +292,11 @@ async function renderDetail(sourceId, mangaId) {
   d.mangaId = mangaId;
   d.chapters = sortChapters(d.chapters);
   S.detail = d;
-
+  const historyItem = S.history[historyKey(sourceId, mangaId)];
 
   main.innerHTML = `
     <div class="row" style="margin-bottom:16px">
-      <span id="back"></span><span id="read-first"></span><span id="meta-btn"></span>
+      <span id="back"></span><span id="read-first"></span>${historyItem ? '<span id="continue"></span>' : ''}<span id="meta-btn"></span>
     </div>
     <div class="detail">
       <img class="cov" alt="">
@@ -329,6 +335,7 @@ async function renderDetail(sourceId, mangaId) {
     detailActionsScope.destroy(); detailActionsScope = createScope();
     detailActionsScope.button($('#back'), { label: '‹', title: 'Back', variant: 'text', onclick: () => history.back() });
     detailActionsScope.button($('#read-first'), { label: 'Read first chapter', variant: 'filled', disabled: !d.chapters.length, onclick: () => readAt(firstChapterIndex(d.chapters)) });
+    if ($('#continue')) detailActionsScope.button($('#continue'), { label: 'Continue reading', variant: 'outlined', onclick: continueReading });
     detailActionsScope.button($('#meta-btn'), { label: 'Info', variant: 'text', onclick: toggleMeta });
   };
 
@@ -338,6 +345,11 @@ async function renderDetail(sourceId, mangaId) {
       return;
     }
     openReader(d, idx);
+  };
+
+  const continueReading = () => {
+    const idx = d.chapters.findIndex(ch => ch.id === historyItem?.chapterId && (ch.sourceId || src.id) === historyItem?.chapterSourceId);
+    readAt(idx < 0 ? firstChapterIndex(d.chapters) : idx);
   };
 
   const toggleMeta = async () => {
@@ -405,13 +417,33 @@ async function downloadChapterCBZ(d, ch) {
 }
 
 
+// ------------------------------------------------------------------ history --
+
+function renderRecentlyViewed() {
+  const items = Object.values(S.history).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  const grid = $('#recent-grid'), empty = $('#recent-empty');
+  grid.replaceChildren();
+  if (!items.length) { empty.hidden = false; empty.textContent = 'Open a chapter and it will appear here.'; return; }
+  empty.hidden = true;
+  for (const item of items) {
+    const card = document.createElement('article'); card.className = 'bm-search-card';
+    const host = document.createElement('span'); card.appendChild(host); grid.appendChild(card);
+    viewScope.card(host, {
+      variant: 'elevated', className: 'bm-m3-result-card', ariaLabel: `${item.title} — open reading history`,
+      onclick: () => { S.selectedTitle = item.title; location.hash = `#/manga/${encodeURIComponent(item.sourceId)}/${encodeURIComponent(item.mangaId)}`; },
+      html: `<div class="bm-result-poster"><img class="cov" alt="" loading="lazy"><div class="bm-result-title">${esc(item.title)}</div><div class="history-progress">${esc(item.chapterLabel || 'Started reading')}</div></div>`,
+    });
+    loadImageInto(host.querySelector('img.cov'), item.cover);
+  }
+}
+
 // ----------------------------------------------------------------- settings --
 
 function renderSettings() {
-  const main = $('#main');
+  settingsScope?.destroy(); settingsScope = createScope();
+  const main = $('#settings-content');
   const st = S.settings;
   main.innerHTML = `
-    <h1>Settings</h1>
 
     <div class="set-block">
       <h2>Network</h2>
@@ -437,7 +469,8 @@ function renderSettings() {
       </div>
     </div>`;
 
-  viewScope.select($('#s-backend-slot'), {
+  settingsScope.button($('#settings-close-slot'), { label: '×', title: 'Close settings', variant: 'text', square: true, onclick: () => setSettingsOpen(false) });
+  settingsScope.select($('#s-backend-slot'), {
     label: 'Network backend', value: st.backend,
     options: [
       { value: 'auto', text: 'Auto: direct → Pulsar → WISP' },
@@ -446,28 +479,28 @@ function renderSettings() {
       { value: 'wisp', text: 'WISP relay' },
     ],
   });
-  viewScope.select($('#s-chapter-order-slot'), {
+  settingsScope.select($('#s-chapter-order-slot'), {
     label: 'Chapter order', value: st.chapterOrder,
     options: [{ value: 'desc', text: 'Newest to oldest' }, { value: 'asc', text: 'Oldest to newest' }],
     onchange: value => { st.chapterOrder = value; saveSettings(); toast('Chapter order saved'); },
   });
-  viewScope.select($('#s-preferred-source-slot'), {
+  settingsScope.select($('#s-preferred-source-slot'), {
     label: 'Preferred page source', value: st.preferredSource,
     options: allSources().map(source => ({ value: source.id, text: source.name })),
     onchange: value => { st.preferredSource = value; saveSettings(); toast(`Page source preference set to ${sourceById(value)?.name || value}`); },
   });
-  viewScope.textField($('#s-pip-slot'), { label: 'Pulsar server IP', value: st.pulsarHost });
-  viewScope.textField($('#s-pport-slot'), { label: 'Pulsar port', value: String(st.pulsarPort) });
-  viewScope.textField($('#s-wisp-slot'), { label: 'WISP relay URL', value: st.wispUrl });
-  viewScope.textField($('#s-site-name-slot'), { label: 'Site name', placeholder: 'Name' });
-  viewScope.textField($('#s-site-url-slot'), { label: 'Madara site URL', placeholder: 'https://example.org' });
+  settingsScope.textField($('#s-pip-slot'), { label: 'Pulsar server IP', value: st.pulsarHost });
+  settingsScope.textField($('#s-pport-slot'), { label: 'Pulsar port', value: String(st.pulsarPort) });
+  settingsScope.textField($('#s-wisp-slot'), { label: 'WISP relay URL', value: st.wispUrl });
+  settingsScope.textField($('#s-site-name-slot'), { label: 'Site name', placeholder: 'Name' });
+  settingsScope.textField($('#s-site-url-slot'), { label: 'Madara site URL', placeholder: 'https://example.org' });
   const backendInput = $('#s-backend-slot select');
   const pipInput = $('#s-pip-slot input');
   const portInput = $('#s-pport-slot input');
   const wispInput = $('#s-wisp-slot input');
   const siteNameInput = $('#s-site-name-slot input');
   const siteUrlInput = $('#s-site-url-slot input');
-  viewScope.button($('#s-apply'), { label: 'Apply', variant: 'filled', size: 'm', onclick: () => {
+  settingsScope.button($('#s-apply'), { label: 'Apply', variant: 'filled', size: 'm', onclick: () => {
     st.backend = backendInput.value;
     st.pulsarHost = pipInput.value.trim() || DEFAULTS.pulsarHost;
     st.pulsarPort = parseInt(portInput.value, 10) || 4393;
@@ -476,7 +509,7 @@ function renderSettings() {
     Net.configure({ backend: st.backend, pulsarHost: st.pulsarHost, pulsarPort: st.pulsarPort, wispUrl: st.wispUrl, resetTunnel: true });
     toast('Network settings applied');
   } });
-  viewScope.button($('#s-test'), { label: 'Test tunnels', variant: 'outlined', size: 'm', onclick: async () => {
+  settingsScope.button($('#s-test'), { label: 'Test tunnels', variant: 'outlined', size: 'm', onclick: async () => {
     const out = $('#s-netstatus');
     out.textContent = 'Testing tunnels…';
     const results = [];
@@ -484,7 +517,7 @@ function renderSettings() {
     results.push('WISP: ' + (await Net.warmup('wisp') ? 'connected' : `failed — ${Net._testErrors?.wisp || 'unknown error'}`));
     out.textContent = results.join(' · ');
   } });
-  viewScope.button($('#s-site-add'), { label: 'Add', variant: 'filled', size: 'm', onclick: () => {
+  settingsScope.button($('#s-site-add'), { label: 'Add', variant: 'filled', size: 'm', onclick: () => {
     const name = siteNameInput.value.trim() || 'site' + (st.customSites.length + 1);
     const base = siteUrlInput.value.trim();
     let parsed;
@@ -495,7 +528,7 @@ function renderSettings() {
   } });
 
   let siteActionsScope = createScope();
-  viewScope.onCleanup(() => siteActionsScope.destroy());
+  settingsScope.onCleanup(() => siteActionsScope.destroy());
   const renderSites = () => {
     siteActionsScope.destroy(); siteActionsScope = createScope();
     const list = $('#site-list');
@@ -549,11 +582,15 @@ function renderReaderControls(d, R) {
 }
 
 function openReader(d, chapterIndex) {
+  const chapter = d.chapters[chapterIndex];
+  const saved = S.history[historyKey(d.source.id, d.mangaId || d.id)];
+  const sameChapter = saved?.chapterId === chapter.id && saved.chapterSourceId === (chapter.sourceId || d.source.id);
   const R = {
     d, idx: chapterIndex,
     fit: S.settings.fit, mode: S.settings.mode, dir: S.settings.dir,
-    pages: [], page: 0, loading: true,
+    pages: [], page: sameChapter ? saved.page || 0 : 0, loading: true,
   };
+  saveHistory(d, chapter, R.page, sameChapter ? saved.pageCount || 0 : 0);
   S.reader = R;
   const reader = $('#reader');
   reader.hidden = false;
@@ -591,7 +628,7 @@ function readerPage(which) {
   if (!R || R.mode !== 'single') return;
   if (which === 'next' && R.page < R.pages.length - 1) R.page++;
   if (which === 'prev' && R.page > 0) R.page--;
-
+  saveHistory(R.d, R.d.chapters[R.idx], R.page, R.pages.length);
   renderReaderPages();
 }
 
@@ -614,7 +651,10 @@ async function loadReaderPages() {
     toast('failed to load pages: ' + R.error, 'err');
   }
   R.loading = false;
-  renderReaderPages();
+  if (S.reader === R) {
+    saveHistory(R.d, R.d.chapters[R.idx], R.page, R.pages.length);
+    renderReaderPages();
+  }
 }
 
 function renderReaderPages() {
@@ -684,12 +724,14 @@ function renderReaderPages() {
 
 async function boot() {
   loadSettings();
+  loadHistory();
   Net.configure({
     backend: S.settings.backend,
     pulsarHost: S.settings.pulsarHost,
     pulsarPort: S.settings.pulsarPort,
     wispUrl: S.settings.wispUrl,
   });
+  renderHeader();
   route();
 }
 

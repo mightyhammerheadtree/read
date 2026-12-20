@@ -14,7 +14,7 @@ Search runs MangaTown and MangaFox/FanFox concurrently and merges results with m
 
 Built-in adapters include MangaTown, MangaFox/FanFox, WeebCentral, and custom Madara sites. Chapter lists default to newest-to-oldest and can be switched to oldest-to-newest in Settings. FanFox reader pages use `/manga/<slug>/cNNN/page.html`; MangaTown page URLs are followed through the chapter's page navigation. Page images are loaded through the network layer.
 
-Automatic requests try browser fetch, then Pulsar and Wisp. Browser direct requests are subject to CORS; tunnels use bundled libcurl.js for HTTP/TLS, with Pulsar's WebRTC DataChannel transport and Wisp's WebSocket relay. Relay availability and source-site blocks remain outside the static app's control. The app does not maintain a library or reading history. Chapter archives are downloaded client-side as CBZ files.
+Automatic requests try browser fetch, then Pulsar and Wisp. Browser direct requests are subject to CORS; tunnels use bundled libcurl.js for HTTP/TLS, with Pulsar's WebRTC DataChannel transport and Wisp's WebSocket relay. Relay availability and source-site blocks remain outside the static app's control. Reading history and chapter progress are stored only in browser local storage; there is no import or export feature. Chapter archives are downloaded client-side as CBZ files.
 
 ## Project contents
 

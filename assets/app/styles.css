@@ -52,13 +52,20 @@ a { color:inherit; text-decoration:none; }
 ::selection { background:var(--m3c-primary); color:var(--m3c-on-primary); }
 img { display:block; max-width:100%; }
 
-/* Compact icon rail; interactive elements are M3 Svelte buttons. */
-.bm-brand { display:grid; place-items:center; width:3rem; height:3rem; margin:0 auto 1.25rem; border-radius:50%; background:var(--m3c-primary-container); color:var(--m3c-on-primary-container); font:800 1.35rem/1 var(--z-font-display); text-decoration:none; }
-.bm-sidebar { position:fixed; inset:0 auto 0 0; z-index:90; display:flex; width:4.4rem; flex-direction:column; align-items:center; gap:.35rem; padding:.7rem .45rem; border-right:1px solid #252525; background:#080808; }
-.bm-sidebar nav { display:grid; gap:.35rem; }
-.bm-sidebar .bm-sidebar-action,.bm-sidebar .bm-sidebar-tool { display:flex; width:3.4rem; height:3.4rem; min-height:3.4rem; justify-content:center; align-items:center; padding:0; border-radius:50%; font-size:1.35rem; }
-.bm-sidebar .bm-sidebar-action.is-active { color:var(--m3c-primary); }
-#main.z-main,.z-main { width:calc(100% - 4.4rem); max-width:none; margin-left:4.4rem; padding:1.5rem clamp(.8rem,2.5vw,2rem) 4rem; }
+/* Single-page shell and settings drawer. */
+.bm-topbar { position:fixed; inset:0 0 auto; z-index:100; display:flex; height:4.2rem; align-items:center; gap:.75rem; padding:.45rem 1rem; background:linear-gradient(#090909 70%,transparent); }
+#brand-slot .bm-brand.m3-container { display:grid; width:2.8rem; height:2.8rem; min-width:2.8rem; padding:0; place-items:center; border-radius:50%; font:800 1.35rem/1 var(--z-font-display); }
+#brand-slot .bm-brand.m3-container.filled { border:0; background:var(--m3c-primary-container); color:var(--m3c-on-primary-container); }
+.recent-section { max-width:76rem; margin:0 auto 2rem; }
+.recent-section h2 { margin:.4rem 0 .9rem; font:650 1.2rem var(--z-font-display); }
+.bm-wordmark { font:700 1rem var(--z-font-display); letter-spacing:.02em; }
+#main.z-main,.z-main { width:100%; max-width:none; margin:0; padding:5.2rem clamp(.8rem,3vw,2.5rem) 4rem; }
+#settings-backdrop { position:fixed; inset:0; z-index:119; background:#000b; backdrop-filter:blur(3px); }
+#settings-backdrop[hidden],#settings-drawer[hidden] { display:none; }
+#settings-drawer { position:fixed; inset:0 auto 0 0; z-index:120; width:min(25rem,92vw); overflow:auto; padding:1rem; border-right:1px solid #303030; background:#090909; box-shadow:1rem 0 4rem #0009; }
+.drawer-heading { display:flex; align-items:center; justify-content:space-between; margin-bottom:1rem; }
+.drawer-heading h2 { margin:0; font:700 1.25rem var(--z-font-display); }
+#settings-content .set-block { margin:1rem 0; }
 
 /* Search results: M3 TextField, Button, and elevated Card. */
 .searchbar { display:flex; gap:.6rem; max-width:56rem; margin:0 auto 1.2rem; }
@@ -71,6 +78,7 @@ img { display:block; max-width:100%; }
 .bm-result-poster { position:relative; padding:.45rem; }
 .bm-result-poster img { width:100%; aspect-ratio:2/3; object-fit:cover; border-radius:11px; background:#141414; }
 .bm-result-title { padding:.65rem .2rem .25rem; font-size:.88rem; font-weight:600; line-height:1.35; }
+.history-progress { padding:.1rem .2rem .6rem; color:var(--m3c-on-surface-variant); font-size:.76rem; }
 .bm-poster-image { position:relative; }
 .source-count { position:absolute; bottom:.2rem; left:.2rem; z-index:1; display:grid; width:1.4rem; height:1.4rem; place-items:center; border:0; border-radius:50%; background:hsl(var(--source-hue) 72% 36%); color:#fff; font-size:.68rem; font-weight:800; line-height:1; }
 
@@ -126,7 +134,7 @@ img { display:block; max-width:100%; }
 .r-placeholder { display:grid; place-items:center; width:min(90vw,60rem); min-height:50vh; color:var(--m3c-on-surface-variant); }
 .r-placeholder.err { color:var(--m3c-error); }
 @media(max-width:720px) {
-  #main.z-main,.z-main { padding:1rem .7rem 3rem; }
+  #main.z-main,.z-main { padding:4.8rem .7rem 3rem; }
   .grid { grid-template-columns:repeat(auto-fill,minmax(7.5rem,1fr)); gap:.65rem; }
   .detail { grid-template-columns:minmax(5.5rem,8rem) minmax(0,1fr); gap:.9rem; }
   #reader-top { align-items:flex-start; flex-wrap:wrap; }
