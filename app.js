@@ -4,7 +4,7 @@
 // All source requests use browser fetch with Pulsar/WISP tunnel fallbacks.
 
 import Net from './net.js';
-import { sources, sourceCatalog, aggregateSourceDetails, loadSourcePages, streamSourcePages, searchAll, metaLookup } from './connectors.js';
+import { sources, sourceCatalog, aggregateSourceDetails, loadSourcePages, streamSourcePages, searchAll, mangaDexMetadata, metaLookup } from './connectors.js';
 import { makeZip, saveBlob } from './zip.js';
 import { createScope, showSnackbar } from './m3-ui.js';
 
@@ -271,6 +271,7 @@ async function renderDetail(sourceId, mangaId) {
   const src = sourceById(sourceId);
   if (!src) { location.hash = '#/search'; return; }
   main.innerHTML = `<div class="empty">loading…</div>`;
+  const metadataRequest = S.selectedTitle ? mangaDexMetadata(S.selectedTitle).catch(() => null) : null;
 
   let d;
   try {
@@ -305,11 +306,20 @@ async function renderDetail(sourceId, mangaId) {
     <h2>Metadata</h2>
     <div class="metacards" id="metacards"></div>`;
 
-  loadImageInto($('.detail img.cov'), d.cover);
+  const detailImage = $('.detail img.cov');
   $('#d-title').textContent = d.title;
   $('#d-meta1').textContent = [d.status, d.year].filter(Boolean).join(' · ');
   $('#d-meta2').textContent = [d.authors && d.authors.join(', '), d.genres && d.genres.join(', ')].filter(Boolean).join(' · ');
   $('#d-desc').textContent = (d.description || '').slice(0, 1200);
+  (metadataRequest || mangaDexMetadata(d.title).catch(() => null)).then(meta => {
+    if (S.detail !== d) return;
+    if (meta?.cover) { d.cover = meta.cover; detailImage.src = meta.cover; }
+    else loadImageInto(detailImage, d.cover);
+    if (!meta) return;
+    if (meta.description) { d.description = meta.description; $('#d-desc').textContent = meta.description.slice(0, 1200); }
+    d.status = meta.status || d.status; d.year = meta.year || d.year;
+    $('#d-meta1').textContent = [d.status, d.year].filter(Boolean).join(' · ');
+  }).catch(() => loadImageInto(detailImage, d.cover));
   $('#d-chapters').textContent = d.chapters.length + ` chapters — ${S.settings.chapterOrder === 'asc' ? 'oldest' : 'newest'} first`;
   if (!d.chapters.length) $('#chlist').innerHTML = `<div class="chapter-empty">No chapters were returned by ${esc(src.name)}. Try the MangaTown source, or check the selected relay in Settings.</div>`;
 
@@ -355,8 +365,7 @@ async function renderDetail(sourceId, mangaId) {
   const list = $('#chlist');
   d.chapters.forEach((ch, idx) => {
     const row = document.createElement('div');
-    const chapterKey = `${ch.sourceId || src.id}:${ch.id}`;
-    row.className = 'chapter' + (reads[chapterKey] ? ' read' : '') + (libItem && libItem.progress && libItem.progress.chapterId === ch.id && (!libItem.progress.sourceId || libItem.progress.sourceId === ch.sourceId) ? ' current' : '');
+    row.className = 'chapter';
     const host = document.createElement('span'); row.appendChild(host); list.appendChild(row);
     viewScope.card(host, {
       variant: 'filled', className: 'chapter-m3-card', ariaLabel: `${ch.label} — ${ch.sourceName || src.name}`,

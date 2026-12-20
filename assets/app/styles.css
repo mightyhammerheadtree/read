@@ -72,7 +72,7 @@ img { display:block; max-width:100%; }
 .bm-result-poster img { width:100%; aspect-ratio:2/3; object-fit:cover; border-radius:11px; background:#141414; }
 .bm-result-title { padding:.65rem .2rem .25rem; font-size:.88rem; font-weight:600; line-height:1.35; }
 .bm-poster-image { position:relative; }
-.source-count { position:absolute; bottom:.45rem; left:.45rem; z-index:1; display:grid; width:1.8rem; height:1.8rem; place-items:center; border:2px solid #fff9; border-radius:50%; background:hsl(var(--source-hue) 72% 36%); color:#fff; font-size:.78rem; font-weight:800; line-height:1; box-shadow:0 1px 5px #000a; }
+.source-count { position:absolute; bottom:.2rem; left:.2rem; z-index:1; display:grid; width:1.4rem; height:1.4rem; place-items:center; border:0; border-radius:50%; background:hsl(var(--source-hue) 72% 36%); color:#fff; font-size:.68rem; font-weight:800; line-height:1; }
 
 /* Manga detail, settings and chapter rows. */
 .row { display:flex; flex-wrap:wrap; align-items:center; gap:.55rem; }
