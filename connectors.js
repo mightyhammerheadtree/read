@@ -2,6 +2,7 @@
 // ./sources so its search, details, and page parsing can evolve independently.
 import Net from './net.js';
 import { mangatown } from './sources/mangatown.js';
+import { mangataro } from './sources/mangataro.js';
 import { mangafox } from './sources/mangafox.js';
 import { aggregateDetails as mergeProviderDetails, loadChapterFromProviders, streamChapterFromProviders } from './sources/manager.js';
 import { weebcentral } from './sources/weebcentral.js';
@@ -38,11 +39,12 @@ export async function metaLookup(title) {
 
 export const BUILTIN_SOURCES = [
   { id: 'mangatown', name: 'MangaTown', engine: 'mangatown', searchable: true },
+  { id: 'mangataro', name: 'MangaTaro', engine: 'mangataro', searchable: true },
   { id: 'mangafox', name: 'MangaFox', engine: 'mangafox', searchable: true },
   { id: 'weebcentral', name: 'WeebCentral', engine: 'weebcentral' },
 ];
 
-const engines = { mangatown, mangafox, weebcentral };
+const engines = { mangatown, mangataro, mangafox, weebcentral };
 
 export function sources(customSites = []) {
   return BUILTIN_SOURCES.concat(customSites.map(s => ({
