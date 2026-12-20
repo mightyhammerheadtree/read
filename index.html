@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#000000"><meta name="color-scheme" content="dark">
-  <meta name="description" content="Search manga, read chapters, and keep your reading history with b-manga.">
+  <meta name="description" content="Search manga across sources and read chapters with b-manga.">
   <title>b-manga — manga search & reading</title>
   <link rel="preload" as="font" type="font/woff2" href="./assets/fonts/manrope-latin.woff2" crossorigin>
   <link rel="preload" as="font" type="font/woff2" href="./assets/fonts/nunito-sans-latin.woff2" crossorigin>
@@ -14,13 +14,8 @@
   <aside id="side" class="bm-sidebar">
     <a class="bm-brand" href="#/search" aria-label="b-manga home" title="b-manga">b</a>
     <nav aria-label="Main navigation">
-      <span data-nav-slot="search"></span><span data-nav-slot="library"></span>
-      <span data-nav-slot="settings"></span>
+      <span data-nav-slot="search"></span><span data-nav-slot="settings"></span>
     </nav>
-    <div class="bm-sidebar-bottom">
-      <span id="history-export-slot"></span><span id="history-import-slot"></span>
-      <input id="history-import" type="file" accept="application/json,.json" hidden aria-label="Import reading history">
-    </div>
   </aside>
   <main class="z-main" id="main" aria-live="polite"></main>
   <section id="reader" hidden aria-label="Manga reader">

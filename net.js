@@ -31,17 +31,9 @@ export const Net = {
   onStatus: null,             // callback(status snapshot) for the UI
 };
 
-const HONEST_UA_HOSTS = ['mangadex.org', 'mangadex.network']; // MangaDex challenges fake browser UAs
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-const APP_UA = 'b-manga/1.0 (static manga reader)';
 
-function defaultUA(url) {
-  try {
-    const h = new URL(url).hostname;
-    if (HONEST_UA_HOSTS.some(d => h === d || h.endsWith('.' + d))) return APP_UA;
-  } catch (_) {}
-  return BROWSER_UA;
-}
+function defaultUA() { return BROWSER_UA; }
 
 function normalizeHeaders(headers, url) {
   const h = Object.assign({}, headers || {});
@@ -59,7 +51,6 @@ function hostOf(url) {
 const TUNNEL_ONLY_HOSTS = [
   // Page HTML and image CDNs known to reject cross-origin browser reads.
   // Metadata/search APIs are intentionally omitted: try them directly first.
-  'uploads.mangadex.org', 'mangadex.network',
   'weebcentral.com', 'fanfox.net', 'mangafox.me',
 ];
 function isTunnelOnly(url) {
@@ -130,8 +121,7 @@ async function loadLibcurl() {
   Net._libcurlPromise = (async () => {
     const mod = await import('./vendor/libcurl.mjs');
     const lib = mod.libcurl || mod.default;
-    // Several MangaDex requests can reach tunnel fallback at once. Initializing
-    // the same WASM instance concurrently causes Emscripten assertion aborts.
+    // Concurrent fallback requests must share one WASM initialization.
     await lib.load_wasm(new URL('./vendor/libcurl.wasm', import.meta.url).href);
     Net._libcurl = lib;
     return lib;
@@ -192,8 +182,8 @@ async function tunnelFetchUnlocked(url, opts) {
   return res;
 }
 
-// libcurl uses a shared session/transport internally. Serialize tunnel requests
-// so simultaneous MangaDex metadata calls cannot race transport/session state.
+// libcurl uses a shared session/transport internally; serialize tunnel requests
+// to avoid races while a transport is active.
 async function tunnelFetch(url, opts) {
   const previous = Net._tunnelQueue;
   let release;

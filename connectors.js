@@ -1,7 +1,6 @@
 // Source registry and metadata aggregation. Each manga source is isolated in
 // ./sources so its search, details, and page parsing can evolve independently.
 import { mangatown } from './sources/mangatown.js';
-import { mangadex } from './sources/mangadex.js';
 import { mangafox } from './sources/mangafox.js';
 import { aggregateDetails as mergeProviderDetails, loadChapterFromProviders, streamChapterFromProviders } from './sources/manager.js';
 import { weebcentral } from './sources/weebcentral.js';
@@ -18,17 +17,16 @@ export async function metaLookup(title) {
 }
 
 export const BUILTIN_SOURCES = [
-  { id: 'mangatown', name: 'MangaTown', engine: 'mangatown' },
-  { id: 'mangadex', name: 'MangaDex', engine: 'mangadex' },
-  { id: 'mangafox', name: 'MangaFox', engine: 'mangafox' },
+  { id: 'mangatown', name: 'MangaTown', engine: 'mangatown', searchable: true },
+  { id: 'mangafox', name: 'MangaFox', engine: 'mangafox', searchable: true },
   { id: 'weebcentral', name: 'WeebCentral', engine: 'weebcentral' },
 ];
 
-const engines = { mangatown, mangadex, mangafox, weebcentral };
+const engines = { mangatown, mangafox, weebcentral };
 
 export function sources(customSites = []) {
   return BUILTIN_SOURCES.concat(customSites.map(s => ({
-    id: 'madara-' + s.id, name: s.name, engine: 'madara', base: s.base,
+    id: 'madara-' + s.id, name: s.name, engine: 'madara', base: s.base, searchable: true,
   })));
 }
 
@@ -54,6 +52,42 @@ export async function loadSourcePages(chapter, catalog, preferredSource = 'manga
 
 export function streamSourcePages(chapter, catalog, preferredSource = 'mangatown') {
   return streamChapterFromProviders(chapter, catalog, preferredSource);
+}
+
+export async function searchAll(query, page = 1, catalog = sourceCatalog()) {
+  const providers = catalog.filter(source => source.searchable || source.adapter.searchable);
+  const settled = await Promise.allSettled(providers.map(async source => ({
+    source,
+    results: await source.adapter.search(query, page),
+  })));
+  const groups = new Map();
+  for (const result of settled) {
+    if (result.status !== 'fulfilled') continue;
+    const { source, results } = result.value;
+    for (const item of results || []) {
+      const key = String(item.title || '').normalize('NFKC').toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+      if (!key) continue;
+      let groupKey = key;
+      let group = groups.get(groupKey);
+      if (group?.sourceIds.includes(source.id)) {
+        groupKey = `${key}:${source.id}:${item.id}`;
+        group = groups.get(groupKey);
+      }
+      if (!group) {
+        group = { ...item, sourceId: source.id, sourceName: source.name, sourceIds: [], sourceNames: [] };
+        groups.set(groupKey, group);
+      }
+      if (!group.sourceIds.includes(source.id)) {
+        group.sourceIds.push(source.id);
+        group.sourceNames.push(source.name);
+      }
+      if (!group.cover && item.cover) group.cover = item.cover;
+    }
+  }
+  if (!groups.size && !settled.some(result => result.status === 'fulfilled')) {
+    throw settled.find(result => result.status === 'rejected')?.reason || new Error('No searchable manga sources are configured.');
+  }
+  return [...groups.values()];
 }
 
 export async function search(source, query, page = 1) {
