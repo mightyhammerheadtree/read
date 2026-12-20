@@ -1,10 +1,10 @@
 // Amalgam — browser app. Vanilla JS, no frameworks.
 //
-// Views: Search, Library, Downloads, Settings, manga detail, reader overlay.
+// Views: Search, Settings, manga detail, reader overlay.
 // All source requests use browser fetch with Pulsar/WISP tunnel fallbacks.
 
 import Net from './net.js';
-import { sources, sourceCatalog, aggregateSourceDetails, loadSourcePages, streamSourcePages, search as srcSearch, metaLookup } from './connectors.js';
+import { sources, sourceCatalog, aggregateSourceDetails, loadSourcePages, streamSourcePages, searchAll, metaLookup } from './connectors.js';
 import { makeZip, saveBlob } from './zip.js';
 import { createScope, showSnackbar } from './m3-ui.js';
 
@@ -20,14 +20,12 @@ const DEFAULTS = {
   wispUrl: 'wss://truffled.lol/wisp/',
   customSites: [],   // {id, name, base}
   fit: 'width', mode: 'strip', dir: 'ltr',
-  lastSource: 'mangadex',
   chapterOrder: 'desc', // desc = newest to oldest
   preferredSource: 'mangatown',
 };
 
 const S = {
   settings: JSON.parse(JSON.stringify(DEFAULTS)),
-  lib: [], // reading history: one record per source/manga with chapter + page progress
   detail: null,
   reader: null,
   selectedTitle: '',
@@ -40,91 +38,21 @@ let searchCardScope = null;
 let searchPagerScope = null;
 let readerScope = null;
 let pageNavScope = null;
-let progressSaveTimer = 0;
 
 function loadSettings() {
   try { Object.assign(S.settings, JSON.parse(localStorage.getItem('amalgam') || '{}')); } catch (_) {}
   const stored = S.settings;
   S.settings = Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), stored);
-  // Migrate server settings and restore MangaDex as the default search source;
-  // MangaTown stays first in the source picker for quick access.
   if (S.settings.backend === 'server') S.settings.backend = 'auto';
-  if ((Number(stored.sourceOrderVersion) || 0) < 3 && stored.lastSource === 'mangatown') S.settings.lastSource = 'mangadex';
-  S.settings.sourceOrderVersion = 3;
-  S.settings.lastSource = 'mangadex';
   if (!['asc', 'desc'].includes(S.settings.chapterOrder)) S.settings.chapterOrder = 'desc';
   if (!Array.isArray(S.settings.customSites)) S.settings.customSites = [];
-  const pageSources = sources(S.settings.customSites).filter(source => source.id !== 'mangadex');
+  const pageSources = sources(S.settings.customSites);
   if (!pageSources.some(source => source.id === S.settings.preferredSource)) S.settings.preferredSource = 'mangatown';
 }
 function saveSettings() { localStorage.setItem('amalgam', JSON.stringify(S.settings)); }
 
 function toast(msg, type = '') {
   showSnackbar(type === 'err' ? `⚠ ${msg}` : msg);
-}
-
-// ----------------------------------------------------------------- library ---
-
-async function libLoad() {
-  try { S.lib = JSON.parse(localStorage.getItem('b-manga-reading-history') || localStorage.getItem('amalgam-lib') || '[]'); }
-  catch (_) { S.lib = []; }
-  if (!Array.isArray(S.lib)) S.lib = [];
-  S.lib = S.lib.filter(item => item && item.sourceId && item.mangaId);
-}
-
-async function libPersist() {
-  localStorage.setItem('b-manga-reading-history', JSON.stringify(S.lib));
-  // Keep the legacy key in sync for existing exports/bookmarks during migration.
-  localStorage.setItem('amalgam-lib', JSON.stringify(S.lib));
-}
-
-function libKey(sourceId, mangaId) { return sourceId + ':' + mangaId; }
-function libFind(sourceId, mangaId) { return S.lib.find(i => libKey(i.sourceId, i.mangaId) === libKey(sourceId, mangaId)) || null; }
-
-async function libUpdate(item) {
-  const now = Date.now();
-  item.createdAt ||= now;
-  item.updatedAt = now;
-  const idx = S.lib.findIndex(x => libKey(x.sourceId, x.mangaId) === libKey(item.sourceId, item.mangaId));
-  if (idx < 0) S.lib.unshift(item);
-  else S.lib[idx] = { ...S.lib[idx], ...item };
-  await libPersist();
-}
-
-async function libAdd(item) {
-  const existing = libFind(item.sourceId, item.mangaId);
-  await libUpdate({ ...existing, ...item, reads: existing?.reads || {}, progress: existing?.progress || null });
-}
-
-async function libRemove(key) {
-  S.lib = S.lib.filter(x => libKey(x.sourceId, x.mangaId) !== key);
-  await libPersist();
-}
-
-function saveHistoryFile() {
-  const payload = { app: 'b-manga', version: 1, exportedAt: new Date().toISOString(), history: S.lib };
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-  const href = URL.createObjectURL(blob);
-  const a = document.createElement('a'); a.href = href; a.download = 'b-manga-reading-history.json'; a.click();
-  setTimeout(() => URL.revokeObjectURL(href), 1000);
-  toast(`Exported ${S.lib.length} manga`);
-}
-
-async function importHistoryFile(file) {
-  const data = JSON.parse(await file.text());
-  const entries = Array.isArray(data) ? data : data?.history;
-  if (!Array.isArray(entries)) throw new Error('That JSON file does not contain a b-manga history.');
-  let count = 0;
-  for (const raw of entries) {
-    if (!raw || !raw.sourceId || !raw.mangaId) continue;
-    const old = libFind(raw.sourceId, raw.mangaId);
-    const incoming = { ...raw, reads: { ...(old?.reads || {}), ...(raw.reads || {}) } };
-    if (!old || Number(raw.updatedAt || 0) >= Number(old.updatedAt || 0)) await libUpdate(incoming);
-    else if (Object.keys(incoming.reads).length !== Object.keys(old.reads || {}).length) await libUpdate({ ...old, reads: incoming.reads });
-    count++;
-  }
-  toast(`Imported ${count} manga`);
-  if (location.hash.includes('/library')) renderLibrary();
 }
 
 // ------------------------------------------------------------- source utils --
@@ -141,6 +69,15 @@ function allSourceProviders() {
   return providerCatalog;
 }
 function sourceById(id) { return allSources().find(s => s.id === id) || null; }
+function searchableSources() { return allSourceProviders().filter(source => source.searchable || source.adapter.searchable); }
+function searchableSourceCount() { return searchableSources().length; }
+function sourceLevel(count, total) {
+  const ratio = total ? count / total : 0;
+  return count >= total ? 'high' : ratio < 0.5 ? 'low' : 'medium';
+}
+function sourceHue(count, total) {
+  return total > 1 ? Math.round(120 * (count - 1) / (total - 1)) : 0;
+}
 function pagesForChapter(chapter) { return loadSourcePages(chapter, allSourceProviders(), S.settings.preferredSource); }
 function streamPagesForChapter(chapter) { return streamSourcePages(chapter, allSourceProviders(), S.settings.preferredSource); }
 
@@ -152,14 +89,13 @@ async function loadImageInto(img, url) {
 
 // ------------------------------------------------------------------ router ---
 
-const views = { search: renderSearch, library: renderLibrary, settings: renderSettings, manga: renderDetail };
+const views = { search: renderSearch, settings: renderSettings, manga: renderDetail };
 
 function renderSidebar(active) {
   headerScope.destroy();
   headerScope = createScope();
   const nav = [
-    ['search', 'Search', '⌕'], ['library', 'Reading history', '◷'],
-    ['settings', 'Settings', '⚙'],
+    ['search', 'Search', '⌕'], ['settings', 'Settings', '⚙'],
   ];
   for (const [id, label, icon] of nav) {
     const slot = $(`[data-nav-slot="${id}"]`);
@@ -172,8 +108,6 @@ function renderSidebar(active) {
       onclick: () => { location.hash = `#/${id}`; },
     });
   }
-  headerScope.button($('#history-export-slot'), { label: '↧', title: 'Export history', variant: 'text', size: 's', square: true, className: 'bm-sidebar-tool', onclick: saveHistoryFile });
-  headerScope.button($('#history-import-slot'), { label: '↥', title: 'Import history', variant: 'text', size: 's', square: true, className: 'bm-sidebar-tool', onclick: () => $('#history-import')?.click() });
 }
 
 function route() {
@@ -220,7 +154,7 @@ async function renderSearch() {
     <div class="pager" id="spager"></div>`;
 
   const field = $('#q-field');
-  viewScope.textField(field, { label: 'Search MangaDex', value: S.search.query, placeholder: 'Search manga' });
+  viewScope.textField(field, { label: 'Search manga', value: S.search.query, placeholder: 'Search manga' });
   const queryInput = field.querySelector('input');
   if (queryInput) { queryInput.id = 'q'; queryInput.autocomplete = 'off'; }
   const run = async (reset = true) => {
@@ -245,11 +179,28 @@ async function doSearch() {
   S.search.loading = true;
   renderSearchResults();
   try {
-    const src = sourceById('mangadex');
-    S.settings.lastSource = 'mangadex';
-    const res = await srcSearch(src, S.search.query, S.search.page);
-    S.search.results = S.search.results.concat(res);
-    if (!res.length) toast('no results', '');
+    const results = await searchAll(S.search.query, S.search.page, allSourceProviders());
+    const titleKey = title => String(title || '').normalize('NFKC').toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+    for (const result of results) {
+      const duplicate = S.search.results.find(item => item.sourceId === result.sourceId && item.id === result.id);
+      if (duplicate) continue;
+      const sameTitle = S.search.results.find(item => titleKey(item.title) === titleKey(result.title) && !item.sourceIds.includes(result.sourceId));
+      if (sameTitle) {
+        sameTitle.sourceIds.push(...result.sourceIds.filter(id => !sameTitle.sourceIds.includes(id)));
+        sameTitle.sourceNames.push(...result.sourceNames.filter(name => !sameTitle.sourceNames.includes(name)));
+        sameTitle.cover ||= result.cover;
+        const index = S.search.results.indexOf(sameTitle);
+        const badge = $('#results')?.children[index]?.querySelector('.source-count');
+        if (badge) {
+          badge.textContent = sameTitle.sourceIds.length;
+          badge.dataset.level = sourceLevel(sameTitle.sourceIds.length, searchableSourceCount());
+          badge.style.setProperty('--source-hue', sourceHue(sameTitle.sourceIds.length, searchableSourceCount()));
+          badge.title = `Found on ${sameTitle.sourceNames.join(', ')}`;
+          badge.setAttribute('aria-label', `Found on ${sameTitle.sourceIds.length} sources`);
+        }
+      } else S.search.results.push(result);
+    }
+    if (!results.length) toast('no results', '');
   } catch (e) { toast(e.message, 'err'); }
   S.search.loading = false;
   renderSearchResults();
@@ -268,24 +219,12 @@ function renderSearchResults() {
     grid.appendChild(card);
     searchCardScope.card(host, {
       variant: 'elevated', className: 'bm-m3-result-card', ariaLabel: `${r.title} — open details`,
-      html: `<div class="bm-result-poster"><img class="cov" alt="" loading="lazy"><div class="bm-result-title">${esc(r.title)}</div><span class="add-slot"></span></div>`,
-      onclick: () => { S.selectedTitle = r.title; location.hash = '#/manga/mangadex/' + encodeURIComponent(r.id); },
+      html: `<div class="bm-result-poster"><div class="bm-poster-image"><img class="cov" alt="" loading="lazy"><span class="source-count" data-level="${sourceLevel(r.sourceIds.length, searchableSourceCount())}" style="--source-hue:${sourceHue(r.sourceIds.length, searchableSourceCount())}" title="Found on ${esc(r.sourceNames.join(', '))}" aria-label="Found on ${r.sourceIds.length} sources">${r.sourceIds.length}</span></div><div class="bm-result-title">${esc(r.title)}</div></div>`,
+      onclick: () => { S.selectedTitle = r.title; location.hash = '#/manga/' + encodeURIComponent(r.sourceId) + '/' + encodeURIComponent(r.id); },
     });
     const img = host.querySelector('img.cov');
     loadImageInto(img, r.cover);
-    const inLib = !!libFind('mangadex', r.id);
-    const addSlot = host.querySelector('.add-slot');
-    searchCardScope.button(addSlot, {
-      label: inLib ? '✓' : '+', variant: inLib ? 'outlined' : 'filled', size: 's',
-      title: inLib ? 'In reading history' : 'Add to reading history',
-      onclick: async event => {
-        event?.stopPropagation?.();
-        const src = sourceById('mangadex');
-        await libAdd({ key: libKey(src.id, r.id), sourceId: src.id, sourceName: src.name, mangaId: r.id, title: r.title, cover: r.cover });
-        addSlot.setAttribute('data-added', 'true');
-        toast('added to reading history');
-      }, className: 'bm-add-button',
-    });
+
   }
   empty.hidden = !!S.search.results.length || !S.search.query;
   empty.textContent = S.search.loading ? 'searching…' : (S.search.query ? 'nothing found' : 'search a title to begin');
@@ -347,14 +286,10 @@ async function renderDetail(sourceId, mangaId) {
   d.chapters = sortChapters(d.chapters);
   S.detail = d;
 
-  const libItem = libFind(sourceId, mangaId);
-  const inLib = !!libItem;
-  const reads = (libItem && libItem.reads) || {};
 
   main.innerHTML = `
     <div class="row" style="margin-bottom:16px">
-      <span id="back"></span><span id="toggle-lib"></span><span id="read-first"></span>
-      ${libItem && libItem.progress ? '<span id="continue"></span>' : ''}<span id="meta-btn"></span>
+      <span id="back"></span><span id="read-first"></span><span id="meta-btn"></span>
     </div>
     <div class="detail">
       <img class="cov" alt="">
@@ -383,42 +318,16 @@ async function renderDetail(sourceId, mangaId) {
   const renderDetailActions = () => {
     detailActionsScope.destroy(); detailActionsScope = createScope();
     detailActionsScope.button($('#back'), { label: '‹', title: 'Back', variant: 'text', onclick: () => history.back() });
-    const isSaved = !!libFind(sourceId, mangaId);
-    detailActionsScope.button($('#toggle-lib'), { label: isSaved ? 'Remove from history' : 'Add to history', variant: isSaved ? 'outlined' : 'filled', onclick: toggleLibrary });
     detailActionsScope.button($('#read-first'), { label: 'Read first chapter', variant: 'filled', disabled: !d.chapters.length, onclick: () => readAt(firstChapterIndex(d.chapters)) });
-    const continueSlot = $('#continue');
-    if (continueSlot) detailActionsScope.button(continueSlot, { label: 'Continue reading', variant: 'outlined', onclick: continueReading });
     detailActionsScope.button($('#meta-btn'), { label: 'Info', variant: 'text', onclick: toggleMeta });
   };
 
-  const toggleLibrary = async () => {
-    if (libFind(sourceId, mangaId)) {
-      await libRemove(libKey(sourceId, mangaId));
-      toast('Removed from reading history');
-    } else {
-      await libAdd({ key: libKey(sourceId, mangaId), sourceId, sourceName: src.name, mangaId, title: d.title, cover: d.cover });
-      toast('Added to reading history');
-    }
-    renderDetailActions();
-  };
-
   const readAt = async (idx) => {
-    const item = libFind(sourceId, mangaId) || { key: libKey(sourceId, mangaId), sourceId, sourceName: src.name, mangaId, title: d.title, cover: d.cover, reads: {} };
-    item.reads = item.reads || {};
     if (!Number.isInteger(idx) || idx < 0 || idx >= d.chapters.length || !d.chapters[idx]) {
       toast(d.chapters.length ? 'chapter is no longer available' : 'no chapters available', 'err');
       return;
     }
-    const chapter = d.chapters[idx];
-    item.reads[`${chapter.sourceId || src.id}:${chapter.id}`] = true;
-    item.progress = { sourceId: chapter.sourceId || src.id, chapterId: chapter.id, label: chapter.label, number: chapter.number, index: idx };
-    await libUpdate(item);
     openReader(d, idx);
-  };
-  const continueReading = () => {
-    const progress = libFind(sourceId, mangaId)?.progress;
-    const i = d.chapters.findIndex(c => c.id === progress?.chapterId && (!progress.sourceId || c.sourceId === progress.sourceId));
-    readAt(i >= 0 ? i : firstChapterIndex(d.chapters));
   };
 
   const toggleMeta = async () => {
@@ -487,35 +396,6 @@ async function downloadChapterCBZ(d, ch) {
 }
 
 
-// ------------------------------------------------------------------ library --
-
-function renderLibrary() {
-  const main = $('#main');
-  main.innerHTML = `<h1>Reading history</h1><div class="grid" id="lgrid"></div><div class="empty" id="lempty"></div>`;
-  const grid = $('#lgrid');
-  if (!S.lib.length) {
-    $('#lempty').textContent = 'Your reading history is empty. Search MangaDex and open a title to start.';
-    $('#lempty').hidden = false;
-    return;
-  }
-  for (const item of [...S.lib].sort((a, b) => (b.updatedAt || b.addedAt || 0) - (a.updatedAt || a.addedAt || 0))) {
-    const article = document.createElement('article');
-    article.className = 'bm-search-card';
-    const host = document.createElement('span'); article.appendChild(host); grid.appendChild(article);
-    const progressLabel = item.progress?.label || 'Not started';
-    viewScope.card(host, {
-      variant: 'elevated', className: 'bm-m3-result-card', ariaLabel: `${item.title} — resume reading`,
-      onclick: () => { location.hash = '#/manga/' + encodeURIComponent(item.sourceId) + '/' + encodeURIComponent(item.mangaId); },
-      html: `<div class="bm-result-poster"><img class="cov" alt="" loading="lazy"><div class="bm-result-title">${esc(item.title)}</div><div class="history-progress">${esc(progressLabel)}</div><span class="history-action-slot"></span></div>`,
-    });
-    loadImageInto(host.querySelector('img.cov'), item.cover);
-    viewScope.button(host.querySelector('.history-action-slot'), {
-      label: '×', title: 'Remove from history', variant: 'outlined', size: 's', className: 'bm-add-button',
-      onclick: async event => { event?.stopPropagation?.(); await libRemove(libKey(item.sourceId, item.mangaId)); renderLibrary(); },
-    });
-  }
-}
-
 // ----------------------------------------------------------------- settings --
 
 function renderSettings() {
@@ -564,7 +444,7 @@ function renderSettings() {
   });
   viewScope.select($('#s-preferred-source-slot'), {
     label: 'Preferred page source', value: st.preferredSource,
-    options: allSources().filter(source => source.id !== 'mangadex').map(source => ({ value: source.id, text: source.name })),
+    options: allSources().map(source => ({ value: source.id, text: source.name })),
     onchange: value => { st.preferredSource = value; saveSettings(); toast(`Page source preference set to ${sourceById(value)?.name || value}`); },
   });
   viewScope.textField($('#s-pip-slot'), { label: 'Pulsar server IP', value: st.pulsarHost });
@@ -674,17 +554,6 @@ function openReader(d, chapterIndex) {
   const ch = d.chapters[R.idx];
   $('#r-title').textContent = d.title + ' — ' + ch.label;
   renderReaderControls(d, R);
-  const mangaId = d.mangaId || d.id;
-  const saved = libFind(d.source.id, mangaId);
-  if (saved?.progress && saved.progress.chapterId === ch.id && (!saved.progress.sourceId || saved.progress.sourceId === ch.sourceId)) R.page = Math.max(0, Number(saved.progress.page) || 0);
-  if (saved) {
-    saved.progress = { sourceId: ch.sourceId || d.source.id, chapterId: ch.id, label: ch.label, page: R.page || 0, pageCount: R.pages.length || 0 };
-    saved.title = d.title; saved.cover = d.cover;
-    libUpdate(saved).catch(() => {});
-  } else {
-    libAdd({ sourceId: d.source.id, sourceName: d.source.name, mangaId, title: d.title, cover: d.cover,
-      progress: { sourceId: ch.sourceId || d.source.id, chapterId: ch.id, label: ch.label, page: 0, pageCount: 0 }, reads: {} }).catch(() => {});
-  }
 
   document.onkeydown = (e) => {
     if (reader.hidden) return;
@@ -713,14 +582,7 @@ function readerPage(which) {
   if (!R || R.mode !== 'single') return;
   if (which === 'next' && R.page < R.pages.length - 1) R.page++;
   if (which === 'prev' && R.page > 0) R.page--;
-  const mangaId = R.d.mangaId || R.d.id;
-  const item = libFind(R.d.source.id, mangaId);
-  if (item) {
-    const ch = R.d.chapters[R.idx];
-    item.progress = { sourceId: ch.sourceId || R.d.source.id, chapterId: ch.id, label: ch.label, page: R.page, pageCount: R.pages.length };
-    clearTimeout(progressSaveTimer);
-    progressSaveTimer = setTimeout(() => libUpdate(item).catch(() => {}), 180);
-  }
+
   renderReaderPages();
 }
 
@@ -781,7 +643,7 @@ function renderReaderPages() {
     });
     $('#r-count').textContent = R.pages.length + ' pages';
     // Bound concurrent tunnel streams instead of opening dozens of sockets at
-    // once; this is especially important for multi-page MangaDex chapters.
+    // once; this is especially important for long chapters.
     let cursor = 0;
     const workers = Array.from({ length: Math.min(4, R.pages.length) }, async () => {
       while (cursor < R.pages.length && S.reader === R) {
@@ -811,16 +673,7 @@ function renderReaderPages() {
 
 // --------------------------------------------------------------------- boot --
 
-function initHeader() {
-  $('#history-import')?.addEventListener('change', async e => {
-    const file = e.target.files?.[0]; if (!file) return;
-    try { await importHistoryFile(file); } catch (error) { toast(error.message || 'Import failed', 'err'); }
-    e.target.value = '';
-  });
-}
-
 async function boot() {
-  initHeader();
   loadSettings();
   Net.configure({
     backend: S.settings.backend,
@@ -828,7 +681,6 @@ async function boot() {
     pulsarPort: S.settings.pulsarPort,
     wispUrl: S.settings.wispUrl,
   });
-  await libLoad();
   route();
 }
 

@@ -58,7 +58,6 @@ img { display:block; max-width:100%; }
 .bm-sidebar nav { display:grid; gap:.35rem; }
 .bm-sidebar .bm-sidebar-action,.bm-sidebar .bm-sidebar-tool { display:flex; width:3.4rem; height:3.4rem; min-height:3.4rem; justify-content:center; align-items:center; padding:0; border-radius:50%; font-size:1.35rem; }
 .bm-sidebar .bm-sidebar-action.is-active { color:var(--m3c-primary); }
-.bm-sidebar-bottom { display:grid; gap:.35rem; margin-top:auto; }
 #main.z-main,.z-main { width:calc(100% - 4.4rem); max-width:none; margin-left:4.4rem; padding:1.5rem clamp(.8rem,2.5vw,2rem) 4rem; }
 
 /* Search results: M3 TextField, Button, and elevated Card. */
@@ -72,11 +71,10 @@ img { display:block; max-width:100%; }
 .bm-result-poster { position:relative; padding:.45rem; }
 .bm-result-poster img { width:100%; aspect-ratio:2/3; object-fit:cover; border-radius:11px; background:#141414; }
 .bm-result-title { padding:.65rem .2rem .25rem; font-size:.88rem; font-weight:600; line-height:1.35; }
-.history-progress { padding:.1rem .2rem .6rem; color:var(--m3c-on-surface-variant); font-size:.76rem; }
-.bm-result-poster .add-slot { position:absolute; top:.8rem; right:.8rem; }
-.bm-add-button { min-width:2.8rem; border-radius:999px; }
+.bm-poster-image { position:relative; }
+.source-count { position:absolute; bottom:.45rem; left:.45rem; z-index:1; display:grid; width:1.8rem; height:1.8rem; place-items:center; border:2px solid #fff9; border-radius:50%; background:hsl(var(--source-hue) 72% 36%); color:#fff; font-size:.78rem; font-weight:800; line-height:1; box-shadow:0 1px 5px #000a; }
 
-/* Manga detail, history, settings and chapter rows. */
+/* Manga detail, settings and chapter rows. */
 .row { display:flex; flex-wrap:wrap; align-items:center; gap:.55rem; }
 .row button,.cont button,.btns button { min-height:2.4rem; padding:.4rem .75rem; border:1px solid var(--m3c-outline-variant); border-radius:999px; background:#171717; color:var(--m3c-on-surface); cursor:pointer; }
 .card { position:relative; min-width:0; overflow:hidden; padding:.55rem; border:1px solid #292929; border-radius:14px; background:#0b0b0b; cursor:pointer; }

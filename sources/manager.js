@@ -1,6 +1,6 @@
 // Provider orchestration. Adapters implement search(query,page), details(id),
 // and pages(chapterId); this module normalizes provider results and merges them.
-const cleanTitle = value => String(value || '').normalize('NFKD').toLowerCase().replace(/[^a-z0-9]/g, '');
+const cleanTitle = value => String(value || '').normalize('NFKD').toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
 function isTitleMatch(a, b) {
   const left = cleanTitle(a), right = cleanTitle(b);
@@ -71,7 +71,7 @@ function mergeChapters(entries) {
 }
 
 /** Fetch the selected source and matching title/chapter providers in parallel.
- * The primary may fail (e.g. MangaDex 403); titleHint lets other adapters recover.
+ * If the selected source fails, titleHint lets other adapters recover.
  */
 export async function aggregateDetails({ primarySource, mangaId, sourceCatalog, titleHint = '', primaryDetail = null, concurrency = 8 }) {
   const primaryEntry = { source: primarySource, detail: primaryDetail };
@@ -114,12 +114,9 @@ export async function aggregateDetails({ primarySource, mangaId, sourceCatalog, 
   };
 }
 
-/** Stream page records from providers in preferred order. MangaDex is deliberately
- * metadata-only: its chapters may help identify a page slot, but never fetch images.
- */
+/** Stream page records from providers in preferred order. */
 export async function* streamChapterFromProviders(chapter, sourceCatalog, preferredSource = 'mangatown') {
   const variants = (chapter.variants?.length ? chapter.variants : [{ sourceId: chapter.sourceId, id: chapter.id }])
-    .filter(variant => variant.sourceId !== 'mangadex')
     .sort((a, b) => Number(b.sourceId === preferredSource) - Number(a.sourceId === preferredSource));
   let lastError;
   for (const variant of variants) {
@@ -143,7 +140,7 @@ export async function* streamChapterFromProviders(chapter, sourceCatalog, prefer
       console.warn(`${provider.name} page provider failed before its first page; trying the next provider`, error);
     }
   }
-  throw lastError || new Error('No non-MangaDex page providers are available for this chapter');
+  throw lastError || new Error('No page providers are available for this chapter');
 }
 
 export async function loadChapterFromProviders(chapter, sourceCatalog, preferredSource = 'mangatown') {
