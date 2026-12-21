@@ -1,6 +1,6 @@
 // Provider orchestration for chapter-page streams; detail lookup is source-local.
 /** Stream page records from the selected provider. */
-export async function* streamChapterFromProviders(chapter, sourceCatalog) {
+export async function* streamChapterFromProviders(chapter, sourceCatalog, onProgress) {
   const variants = chapter.variants?.length ? chapter.variants : [{ sourceId: chapter.sourceId, id: chapter.id }];
   let lastError;
   for (const variant of variants) {
@@ -9,8 +9,8 @@ export async function* streamChapterFromProviders(chapter, sourceCatalog) {
     let yielded = 0;
     try {
       const pageRows = provider.adapter.iteratePages
-        ? provider.adapter.iteratePages(variant.id, chapter)
-        : await provider.adapter.pages(variant.id);
+        ? provider.adapter.iteratePages(variant.url || variant.id, { ...chapter, onProgress })
+        : await provider.adapter.pages(variant.url || variant.id);
       for await (const page of pageRows) {
         if (!page?.url) continue;
         yielded++;

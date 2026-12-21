@@ -105,7 +105,7 @@ function sourceHue(count, total) {
   return total > 1 ? Math.round(120 * (count - 1) / (total - 1)) : 0;
 }
 function pagesForChapter(chapter) { return loadSourcePages(chapter, allSourceProviders()); }
-function streamPagesForChapter(chapter) { return streamSourcePages(chapter, allSourceProviders()); }
+function streamPagesForChapter(chapter, onProgress) { return streamSourcePages(chapter, allSourceProviders(), onProgress); }
 
 async function loadImageInto(img, urls) {
   for (const url of [...new Set((Array.isArray(urls) ? urls : [urls]).filter(Boolean))]) {
@@ -652,6 +652,7 @@ function openReader(d, chapterIndex) {
     d, idx: chapterIndex,
     fit: S.settings.fit,
     pages: [], page: 0, loading: true, loadPromise: null,
+    scrapeStatus: '', scrapeHtml: '', scrapeImageCount: null,
   };
   saveHistory(d, chapter, R.page, sameChapter ? saved.pageCount || 0 : 0);
   S.reader = R;
@@ -717,7 +718,13 @@ async function loadReaderPages() {
   R.loadingStartedAt = Date.now();
   renderReaderPages();
   try {
-    for await (const page of streamPagesForChapter(R.d.chapters[R.idx])) {
+    for await (const page of streamPagesForChapter(R.d.chapters[R.idx], update => {
+      if (S.reader !== R) return;
+      R.scrapeStatus = update.status || R.scrapeStatus;
+      if (typeof update.html === 'string') R.scrapeHtml = update.html;
+      if (Number.isFinite(update.imageCount)) R.scrapeImageCount = update.imageCount;
+      renderReaderPages();
+    })) {
       if (S.reader !== R) return;
       R.pages.push(page);
       // MangaTaro exposes every page URL in one chapter container. Rebuilding
@@ -745,6 +752,26 @@ function renderReaderPages() {
   if (!R) return;
   const box = $('#r-pages');
   box.innerHTML = '';
+  if (R.scrapeStatus || R.scrapeHtml) {
+    const diagnostics = document.createElement('section');
+    diagnostics.className = 'reader-scrape-diagnostics';
+    diagnostics.style.cssText = 'width:min(96%,70rem);padding:1rem;margin:.5rem auto;background:var(--m3c-surface-container, #222);border-radius:12px;white-space:pre-wrap;overflow-wrap:anywhere';
+    const status = document.createElement('div');
+    status.textContent = R.scrapeStatus || 'Preparing chapter image request…';
+    diagnostics.append(status);
+    if (R.scrapeHtml) {
+      const details = document.createElement('details');
+      details.style.marginTop = '.75rem';
+      const summary = document.createElement('summary');
+      summary.textContent = `HTML scraped was (${R.scrapeHtml.length.toLocaleString()} characters) — expand to inspect`;
+      const pre = document.createElement('pre');
+      pre.style.cssText = 'max-height:60vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem';
+      pre.textContent = R.scrapeHtml;
+      details.append(summary, pre);
+      diagnostics.append(details);
+    }
+    box.append(diagnostics);
+  }
   if (!R.pages.length) {
     box.innerHTML = `<div class="r-placeholder ${R.error ? 'err' : ''}">${R.loading ? '<span class="reader-loading-label"></span><span class="reader-loading-animation"></span>' : esc(R.error || 'no pages found')}</div>`;
     if (R.loading) {
