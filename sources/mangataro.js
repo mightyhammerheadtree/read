@@ -53,10 +53,12 @@ export const mangataro = {
           const slug = read?.[1] || detail?.[1] || (root && !reserved.test(root[1]) && card.querySelector('img') ? root[1] : '');
           if (!slug || seen.has(slug)) continue;
           const title = textOf(card.querySelector('h2,h3,h4,.title,[title]')) || textOf(a) || card.querySelector('img')?.alt || slug.replace(/-/g, ' ');
+          const alternateTitles = [...card.querySelectorAll('.subtitle, .sub-title, .alt-title, .alternative-title, [class*="alternative"], [class*="subtitle"], p, small')]
+            .map(textOf).filter(Boolean).flatMap(value => value.split(/\s*[,，|/]\s*/).map(name => name.trim()).filter(Boolean));
           const links = [...card.querySelectorAll('a[href]')].map(link => absolute(link.getAttribute('href'), url)).filter(Boolean);
           const detailLink = links.find(link => /\/(?:manga|series|title|comic)\//.test(link));
           seen.add(slug);
-          out.push({ id: detailLink || `${BASE}/manga/${slug}`, title: title.trim(), cover: absolute(firstImgUrl(card) || '', url) || null });
+          out.push({ id: detailLink || `${BASE}/manga/${slug}`, title: title.trim(), alternateTitles: [...new Set(alternateTitles)], cover: absolute(firstImgUrl(card) || '', url) || null });
         }
         if (out.length) return out;
       } catch (error) { if (!/HTTP 404/.test(error?.message || '')) throw error; }
