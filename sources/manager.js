@@ -9,7 +9,7 @@ export async function* streamChapterFromProviders(chapter, sourceCatalog, onProg
     let yielded = 0;
     try {
       const pageRows = provider.adapter.iteratePages
-        ? provider.adapter.iteratePages(variant.url || variant.id, { ...chapter, onProgress })
+        ? provider.adapter.iteratePages(variant.url || variant.id, chapter, onProgress)
         : await provider.adapter.pages(variant.url || variant.id);
       for await (const page of pageRows) {
         if (!page?.url) continue;

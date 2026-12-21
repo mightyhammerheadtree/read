@@ -38,6 +38,15 @@ function firstChapterLink(doc, mangaUrl, slug) {
 }
 
 function nextChapterLink(doc, chapterUrl, slug) {
+  const relNext = doc.querySelector('link[rel="next"][href]');
+  if (relNext) {
+    const chapter = mangaChapterLink({
+      textContent: '',
+      getAttribute: name => name === 'href' ? relNext.getAttribute('href') : '',
+      querySelector: () => null,
+    }, chapterUrl, slug);
+    if (chapter && chapter.url !== chapterUrl) return chapter;
+  }
   for (const anchor of doc.querySelectorAll('a[href*="/read/"]')) {
     const text = [textOf(anchor), anchor.getAttribute('title'), anchor.getAttribute('aria-label')].filter(Boolean).join(' ');
     if (!/\bnext\s+chapter\b/i.test(text)) continue;
@@ -105,9 +114,9 @@ export const mangataro = {
     };
   },
 
-  async *iteratePages(chapterUrl, currentChapter = null) {
+  async *iteratePages(chapterUrl, currentChapter = null, onProgress = null) {
     const url = absolute(chapterUrl, BASE);
-    currentChapter?.onProgress?.({ status: `Getting images from URL: ${url}` });
+    onProgress?.({ status: `Getting images from URL: ${url}` });
     const doc = await Net.getDOM(url, { referer: BASE + '/' });
     const slug = slugFrom(new URL(url).pathname);
     const next = nextChapterLink(doc, url, slug);
@@ -124,11 +133,12 @@ export const mangataro = {
       img.getAttribute('data-original'), img.getAttribute('data-src'), img.getAttribute('data-lazy-src'), img.getAttribute('src'),
       ...(img.getAttribute('srcset') || '').split(',').map(value => value.trim().split(/\s+/)[0]),
     ].filter(Boolean));
-    const embedded = html.match(/(?:https?:\\?\/\\?\/[^"'\s<>]+|\/storage\/chapters\/[^"'\s<>]+)\.(?:webp|jpe?g|png)(?:\?[^"'\s<>]*)?/ig) || [];
-    let urls = [...new Set([...candidates, ...embedded].map(value => absolute(value.replace(/\\\//g, '/'), url)).filter(value => /\/storage\/chapters\/[^/]+\/[^/]+\.(?:webp|jpe?g|png)(?:\?|$)/i.test(value)))];
-    // The full document can contain chapter thumbnails for adjacent chapters.
-    // Prefer a separate image host (the site's storage CDN) and then the
-    // directory with the largest set, rather than mixing chapter IDs.
+    // Do not scan the entire document for storage URLs: social metadata such
+    // as og:image contains a single preview image, not the chapter page list.
+    // Only reader elements (or actual serialized page filenames below) count.
+    let urls = [...new Set(candidates.map(value => absolute(value.replace(/\\\//g, '/'), url)).filter(value => /\/storage\/chapters\/[^/]+\/[^/]+\.(?:webp|jpe?g|png)(?:\?|$)/i.test(value)))];
+    // If the reader exposes images directly, prefer one storage directory
+    // rather than mixing thumbnails from unrelated chapters.
     const selectPageDirectory = values => {
       const groups = new Map();
       for (const value of values) {
@@ -155,7 +165,7 @@ export const mangataro = {
       const an = pageNumber(a), bn = pageNumber(b);
       return Number.isFinite(an) && Number.isFinite(bn) ? an - bn : 0;
     });
-    currentChapter?.onProgress?.({
+    onProgress?.({
       status: `${urls.length} image URL${urls.length === 1 ? '' : 's'} found`,
       html,
       imageCount: urls.length,
