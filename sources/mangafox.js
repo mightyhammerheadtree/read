@@ -9,6 +9,12 @@ function absolute(value, base) {
   try { return new URL(value, base).href; } catch { return ''; }
 }
 
+function safeImage(value, base) {
+  const url = absolute(value, base);
+  const host = url ? new URL(url).hostname : '';
+  return url && !/(?:^|\.)(?:mangahere\.com|mfcdn\.net)$/i.test(host) ? url : '';
+}
+
 function mangaSlug(url) {
   try { return new URL(url, FOX).pathname.match(/^\/manga\/([^/]+)\/?/i)?.[1] || ''; }
   catch { return ''; }
@@ -30,13 +36,13 @@ function imageFromPage(doc, pageUrl) {
     const img = doc.querySelector(selector);
     if (!img) continue;
     const raw = img.getAttribute('data-original') || img.getAttribute('data-src') || img.getAttribute('src');
-    const url = absolute(raw, pageUrl);
+    const url = safeImage(raw, pageUrl);
     if (url && /\.(?:jpe?g|png|webp|gif)(?:[?#]|$)/i.test(url)) return url;
   }
   // Some reader templates store the page URL in inline script configuration.
   const html = doc.documentElement?.innerHTML || '';
   const matches = html.match(/https?:\\?\/\\?\/[^"'\s<>]+?\.(?:jpe?g|png|webp|gif)(?:\?[^"'\s<>]*)?/ig) || [];
-  return matches.map(url => url.replace(/\\\//g, '/')).find(url => /(?:mangafox|fanfox|img|image|reader)/i.test(url)) || '';
+  return matches.map(url => safeImage(url.replace(/\\\//g, '/'), pageUrl)).find(url => url && /(?:mangafox|fanfox|img|image|reader)/i.test(url)) || '';
 }
 
 function pageCount(doc, chapterBase) {
@@ -66,7 +72,7 @@ export const mangafox = {
       const title = resultTitle(anchor).replace(/\s+/g, ' ').trim();
       if (!title) continue;
       const card = anchor.closest('li, .manga-list, .manga, .list-story-item, .item') || anchor;
-      const cover = absolute(firstImgUrl(card) || firstImgUrl(anchor), url) || null;
+      const cover = safeImage(firstImgUrl(card) || firstImgUrl(anchor), url) || null;
       seen.add(slug);
       results.push({ id: `${FOX}/manga/${slug}/`, title, cover });
     }
@@ -94,7 +100,7 @@ export const mangafox = {
       const label = /chapter|ch\.?/i.test(rawLabel) ? rawLabel : `Ch.${rawLabel.replace(/^c/i, '')}`;
       chapters.push({ id: chapterId, number, label, date: '', url: chapterId });
     }
-    const cover = absolute(firstImgUrl(doc.querySelector('.detail_info, .detail, #detail, .manga-info, .detail-box')), url) || null;
+    const cover = safeImage(firstImgUrl(doc.querySelector('.detail_info, .detail, #detail, .manga-info, .detail-box')), url) || null;
     const title = textOf(doc.querySelector('h1, .detail-title, #title, .detail-info h2')) ||
       textOf(doc.querySelector('title')).replace(/\s*[-|].*$/, '') || slug;
     return {

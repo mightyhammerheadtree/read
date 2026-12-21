@@ -44,8 +44,8 @@ function hostOf(url) {
 }
 
 const TUNNEL_ONLY_HOSTS = [
-  'weebcentral.com', 'fanfox.net', 'mangafox.me', 'mangatown.com',
-  'mangataro.org', 'mangataro.yachts',
+  'weebcentral.com', 'fanfox.net', 'mangafox.me',
+  'mangatown.com', 'mangataro.org', 'mangataro.yachts',
 ];
 function isTunnelOnly(url) {
   const host = hostOf(url);
@@ -167,13 +167,17 @@ async function tunnelFetchUnlocked(url, opts) {
 }
 
 // libcurl uses one active session/transport; serialize tunnel requests.
-async function tunnelFetch(url, opts) {
+async function tunnelFetch(url, opts, consume = response => response) {
   const previous = Net._tunnelQueue;
   let release;
   Net._tunnelQueue = new Promise(resolve => { release = resolve; });
   await previous;
-  try { return await tunnelFetchUnlocked(url, opts); }
-  finally { release(); }
+  try {
+    const response = await tunnelFetchUnlocked(url, opts);
+    // Keep the shared libcurl session reserved until the caller has consumed
+    // the body; otherwise another relay request can corrupt an in-flight body.
+    return await consume(response);
+  } finally { release(); }
 }
 
 // -- public request API ---------------------------------------------------------
@@ -181,19 +185,15 @@ async function tunnelFetch(url, opts) {
 // and throws to trigger failover to the next backend (e.g. a bot-challenge
 // HTML page masquerading as a 200).
 
-async function fetchVia(backend, url, opts) {
-  if (backend === 'direct') return directFetch(url, opts);
-  return tunnelFetch(url, Object.assign({ _backend: backend }, opts));
-}
-
 async function tryChain(url, opts, handle) {
   const chain = backendChain(url, opts.backend || Net.backend);
   let lastError = null;
   for (const backend of chain) {
     if (backend === 'direct' && (opts.noDirect || isTunnelOnly(url))) continue;
     try {
-      const res = await fetchVia(backend, url, opts);
-      const result = await handle(res, backend);
+      const result = backend === 'direct'
+        ? await handle(await directFetch(url, opts), backend)
+        : await tunnelFetch(url, Object.assign({ _backend: backend }, opts), response => handle(response, backend));
       markSuccess(backend, url);
       return result;
     } catch (error) {
@@ -248,6 +248,9 @@ export async function getDOM(url, opts = {}) {
 
 // Fetch an image through the active backend and return a blob: URL.
 export async function loadImage(url, referer) {
+  if (/(?:^|\.)(?:mfcdn\.net|mangahere\.com)$/i.test(hostOf(url))) {
+    throw new Error('This image host is disabled; use another cover source.');
+  }
   if (Net._imgCache.has(url)) {
     const cached = Net._imgCache.get(url);
     Net._imgCache.delete(url);
@@ -306,7 +309,10 @@ export function configure(cfg = {}) {
 export async function warmup(backend) {
   if (backend === 'pulsar' || backend === 'wisp') {
     try {
-      const res = await tunnelFetch('https://example.com/', { _backend: backend, method: 'GET', timeout: 20000 });
+      const res = await tunnelFetch('https://example.com/', { _backend: backend, method: 'GET', timeout: 20000 }, async response => {
+        await response.arrayBuffer();
+        return response;
+      });
       if (res.status >= 500) throw new Error('relay test returned HTTP ' + res.status);
       delete Net._testErrors[backend];
       emit();

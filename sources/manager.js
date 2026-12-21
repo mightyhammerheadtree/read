@@ -83,7 +83,11 @@ export async function aggregateDetails({ primarySource, mangaId, sourceCatalog, 
   const title = primaryEntry.detail?.title || titleHint;
   if (!title) throw primaryEntry.error || new Error('Could not identify this manga title from any provider.');
 
-  const candidates = sourceCatalog.filter(source => source.id !== primarySource.id || !primaryEntry.detail);
+  // If the selected provider already has chapters, trust that chapter list and
+  // avoid slow, potentially false cross-source title matches. Other providers
+  // remain a recovery path when the primary source has no usable chapters.
+  const needsChapterRecovery = !primaryEntry.detail?.chapters?.length;
+  const candidates = sourceCatalog.filter(source => source.id !== primarySource.id && needsChapterRecovery);
   const discovered = await mapConcurrent(candidates, concurrency, async source => {
     try {
       const results = await source.adapter.search(title, 1);

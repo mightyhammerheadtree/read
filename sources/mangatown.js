@@ -2,6 +2,14 @@ import Net from '../net.js';
 import { textOf, firstImgUrl } from './shared.js';
 
 const MT = 'https://www.mangatown.com';
+const safeCover = (value, base) => {
+  if (!value) return null;
+  try {
+    const url = new URL(value, base);
+    if (/(?:^|\.)(?:mfcdn\.net|mangahere\.com)$/i.test(url.hostname)) return null;
+    return url.href;
+  } catch { return null; }
+};
 export const mangatown = {
   async search(q) {
     const doc = await Net.getDOM(`${MT}/search?name=${encodeURIComponent(q)}`, { referer: MT + '/' });
@@ -17,7 +25,7 @@ export const mangatown = {
       seen.add(path);
       const card = a.closest('li, .manga_info, .manga-list, .manga_text, .manga') || a.parentElement;
       const image = firstImgUrl(card) || firstImgUrl(a);
-      out.push({ id: MT + path, title, cover: image ? new URL(image, MT).href : null });
+      out.push({ id: MT + path, title, cover: image ? safeCover(image, MT) : null });
     }
     return out;
   },
@@ -41,7 +49,7 @@ export const mangatown = {
       const number = numText == null ? NaN : Number(numText);
       chapters.push({ id: `${pageUrl.origin}${chapterPath}1.html`, number, label, date: '', url: `${pageUrl.origin}${chapterPath}1.html` });
     }
-    const cover = firstImgUrl(doc.querySelector('.detail_info, #manga_detail, .manga_info'));
+    const cover = safeCover(firstImgUrl(doc.querySelector('.detail_info, #manga_detail, .manga_info')), url);
     return {
       title: textOf(doc.querySelector('h1, .title-top, .detail_info h2')) || textOf(doc.querySelector('title')).replace(/\s*[-|].*$/, '') || 'MangaTown',
       cover: cover ? new URL(cover, url).href : null,
