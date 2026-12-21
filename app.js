@@ -196,6 +196,7 @@ async function doSearch() {
       if (sameTitle) {
         sameTitle.sourceIds.push(...result.sourceIds.filter(id => !sameTitle.sourceIds.includes(id)));
         sameTitle.sourceNames.push(...result.sourceNames.filter(name => !sameTitle.sourceNames.includes(name)));
+        sameTitle.sourceItems = { ...(sameTitle.sourceItems || {}), ...(result.sourceItems || {}) };
         sameTitle.cover ||= result.cover;
         sameTitle.coverCandidates = [...new Set([...(sameTitle.coverCandidates || []), ...(result.coverCandidates || []), result.cover].filter(Boolean))];
         const index = S.search.results.indexOf(sameTitle);
@@ -229,7 +230,13 @@ function renderSearchResults() {
     searchCardScope.card(host, {
       variant: 'elevated', className: 'bm-m3-result-card', ariaLabel: `${r.title} — open details`,
       html: `<div class="bm-result-poster"><div class="bm-poster-image"><img class="cov" alt="" loading="lazy"><span class="source-count" data-level="${sourceLevel(r.sourceIds.length, searchableSourceCount())}" style="--source-hue:${sourceHue(r.sourceIds.length, searchableSourceCount())}" title="Found on ${esc(r.sourceNames.join(', '))}" aria-label="Found on ${r.sourceIds.length} sources">${r.sourceIds.length}</span></div><div class="bm-result-title">${esc(r.title)}</div></div>`,
-      onclick: () => { S.selectedTitle = r.title; location.hash = '#/manga/' + encodeURIComponent(r.sourceId) + '/' + encodeURIComponent(r.id); },
+      onclick: () => {
+        const selected = r.sourceItems?.[S.settings.preferredSource];
+        const sourceId = selected ? S.settings.preferredSource : r.sourceId;
+        const mangaId = selected?.id || r.id;
+        S.selectedTitle = selected?.title || r.title;
+        location.hash = '#/manga/' + encodeURIComponent(sourceId) + '/' + encodeURIComponent(mangaId);
+      },
     });
     const img = host.querySelector('img.cov');
     loadImageInto(img, r.coverCandidates?.length ? r.coverCandidates : r.cover);
