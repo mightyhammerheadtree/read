@@ -258,9 +258,13 @@ export async function loadImage(url, referer) {
     return cached;
   }
   if (Net._imgInflight.has(url)) return Net._imgInflight.get(url);
+  const backendErrors = [];
   const request = tryChain(url, { referer, timeout: 60000 }, async (res, b) => {
     if (res.status >= 400) {
+      let responseHint = '';
+      try { responseHint = (await res.text()).replace(/\s+/g, ' ').slice(0, 240); } catch {}
       const err = new FinalError('HTTP ' + res.status + ' loading image via ' + b);
+      backendErrors.push(`${b}: HTTP ${res.status}${responseHint ? ` (${responseHint})` : ''}`);
       if (res.status === 403 || res.status === 404 || res.status === 407 || res.status === 408 || res.status === 429 || res.status >= 500) err.final = false;
       throw err;
     }
@@ -269,6 +273,9 @@ export async function loadImage(url, referer) {
     const buf = await res.arrayBuffer();
     if (buf.byteLength < 100) throw new Error('suspiciously small image via ' + b);
     return URL.createObjectURL(new Blob([buf], { type: ct.startsWith('image') ? ct : 'image/jpeg' }));
+  }).catch(error => {
+    const routes = backendErrors.length ? `; backend responses: ${backendErrors.join(' | ')}` : '';
+    throw new Error(`${error.message}; image URL: ${url}${routes}`);
   });
   Net._imgInflight.set(url, request);
   try {
