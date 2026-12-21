@@ -3,7 +3,7 @@ import { textOf, firstImgUrl } from './shared.js';
 
 const BASE = 'https://mangataro.org';
 const absolute = (value, base) => { try { return new URL(value, base).href; } catch { return ''; } };
-const slugFrom = path => path.match(/^\/(?:manga|series|title|comic|read)\/([^/]+)/i)?.[1] || '';
+const slugFrom = path => path.match(/^\/(?:manga|series|title|comic|read)\/([^/]+)/i)?.[1] || path.match(/^\/([\w-]+)\/?$/i)?.[1] || '';
 const chapterNumber = value => Number(value.match(/(?:ch(?:apter)?)[-\s.]*(\d+(?:\.\d+)?)/i)?.[1] || NaN);
 
 function chapterLinks(doc, base, slug) {
@@ -12,31 +12,41 @@ function chapterLinks(doc, base, slug) {
     const url = absolute(a.getAttribute('href'), base);
     if (!url || new URL(url).pathname.split('/')[2] !== slug || seen.has(url)) continue;
     seen.add(url);
-    const label = textOf(a) || url.match(/\/(ch[^/]+)$/i)?.[1] || 'Chapter';
-    out.push({ id: url, url, number: chapterNumber(url), label, date: textOf(a.querySelector('time')) });
+    const number = chapterNumber(url);
+    const raw = textOf(a).replace(/^(?:next|previous)\s+chapter\s*/i, '');
+    const label = Number.isFinite(number) ? `Chapter ${number}` : raw || 'Chapter';
+    out.push({ id: url, url, number, label, date: textOf(a.querySelector('time')) });
   }
   return out;
 }
 
 export const mangataro = {
   async search(query, page = 1) {
-    const params = new URLSearchParams({ keyword: query, query, q: query, page: String(page) });
-    const url = `${BASE}/search?${params}`;
-    const doc = await Net.getDOM(url, { referer: BASE + '/' });
-    const out = [], seen = new Set();
-    for (const a of doc.querySelectorAll('a[href]')) {
-      const href = absolute(a.getAttribute('href'), url), path = new URL(href).pathname;
-      const read = path.match(/^\/read\/([^/]+)\/(ch[^/]+)$/i);
-      const detail = path.match(/^\/(?:manga|series|title|comic)\/([^/]+)\/?$/i);
-      const slug = read?.[1] || detail?.[1];
-      if (!slug || seen.has(slug)) continue;
-      const card = a.closest('article, li, .manga-card, .book-item, .item') || a;
-      const title = textOf(card.querySelector('h2,h3,h4,.title,[title]')) || textOf(a) || card.querySelector('img')?.alt || slug.replace(/-/g, ' ');
-      const detailLink = [...card.querySelectorAll('a[href]')].map(link => absolute(link.getAttribute('href'), url)).find(link => /\/(?:manga|series)\//.test(link));
-      seen.add(slug);
-      out.push({ id: detailLink || (read ? href : `${BASE}/manga/${slug}`), title: title.trim(), cover: absolute(firstImgUrl(card) || '', url) || null });
+    const q = encodeURIComponent(query);
+    for (const url of [`${BASE}/search?keyword=${q}&page=${page}`, `${BASE}/search?q=${q}&page=${page}`, `${BASE}/search?query=${q}&page=${page}`, `${BASE}/?s=${q}&page=${page}`]) {
+      try {
+        const doc = await Net.getDOM(url, { referer: BASE + '/' });
+        const out = [], seen = new Set();
+        for (const a of doc.querySelectorAll('a[href]')) {
+          const href = absolute(a.getAttribute('href'), url), path = new URL(href).pathname;
+          const read = path.match(/^\/read\/([^/]+)\/(ch[^/]+)\/?$/i);
+          const detail = path.match(/^\/(?:manga|series|title|comic)\/([^/]+)\/?$/i);
+          const card = a.closest('article, li, .manga-card, .book-item, .item') || a;
+          const root = path.match(/^\/([\w-]+)\/?$/i);
+          const reserved = /^(?:search|read|login|register|about|contact|category|categories|genre|genres)$/i;
+          const slug = read?.[1] || detail?.[1] || (root && !reserved.test(root[1]) && card.querySelector('img') ? root[1] : '');
+          if (!slug || seen.has(slug)) continue;
+          const title = textOf(card.querySelector('h2,h3,h4,.title,[title]')) || textOf(a) || card.querySelector('img')?.alt || slug.replace(/-/g, ' ');
+          const links = [...card.querySelectorAll('a[href]')].map(link => absolute(link.getAttribute('href'), url)).filter(Boolean);
+          const readerLink = links.find(link => /\/read\/[^/]+\/ch[^/]+\/?$/i.test(new URL(link).pathname));
+          const detailLink = links.find(link => /\/(?:manga|series|title|comic)\//.test(link));
+          seen.add(slug);
+          out.push({ id: readerLink || (read || root ? href : detailLink || `${BASE}/manga/${slug}`), title: title.trim(), cover: absolute(firstImgUrl(card) || '', url) || null });
+        }
+        if (out.length) return out;
+      } catch (error) { if (!/HTTP 404/.test(error?.message || '')) throw error; }
     }
-    return out;
+    return [];
   },
 
   async details(id) {
@@ -50,7 +60,16 @@ export const mangataro = {
     const title = textOf(doc.querySelector('h1')) || doc.querySelector('meta[property="og:title"]')?.content || slug.replace(/-/g, ' ');
     const image = doc.querySelector('meta[property="og:image"]')?.content || firstImgUrl(doc.querySelector('main, article, .manga-detail'));
     const description = doc.querySelector('meta[name="description"]')?.content || textOf(doc.querySelector('.description, .summary, [itemprop="description"]'));
-    return { title, cover: absolute(image || '', url) || null, description, status: '', year: '', authors: [], genres: [], chapters: chapterLinks(doc, url, slug) };
+    const chapters = chapterLinks(doc, url, slug);
+    const match = new URL(readerUrl).pathname.match(/^\/read\/[^/]+\/(ch[^/]+)$/i);
+    if (!chapters.length && match && url !== readerUrl) {
+      try { chapters.push(...chapterLinks(await Net.getDOM(readerUrl, { referer: BASE + '/' }), readerUrl, slug)); } catch {}
+    }
+    if (match && !chapters.some(chapter => chapter.url === readerUrl)) {
+      const number = chapterNumber(readerUrl);
+      chapters.push({ id: readerUrl, url: readerUrl, number, label: Number.isFinite(number) ? `Chapter ${number}` : match[1], date: '' });
+    }
+    return { title, cover: absolute(image || '', url) || null, description, status: '', year: '', authors: [], genres: [], chapters };
   },
 
   async *iteratePages(chapterUrl) {

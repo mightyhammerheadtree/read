@@ -4,7 +4,7 @@
 // All source requests use browser fetch with Pulsar/WISP tunnel fallbacks.
 
 import Net from './net.js';
-import { sources, sourceCatalog, aggregateSourceDetails, loadSourcePages, streamSourcePages, searchAll, mangaDexMetadata, metaLookup } from './connectors.js';
+import { sources, sourceCatalog, aggregateSourceDetails, loadSourcePages, streamSourcePages, searchAll, metaLookup } from './connectors.js';
 import { makeZip, saveBlob } from './zip.js';
 import { createScope, showSnackbar } from './m3-ui.js';
 
@@ -54,10 +54,11 @@ function loadSettings() {
 function saveSettings() { localStorage.setItem('amalgam', JSON.stringify(S.settings)); }
 const historyKey = (sourceId, mangaId) => `${sourceId}:${mangaId}`;
 function loadHistory() {
-  const normalize = item => ({ ...item, chapterId: item.chapterId || item.progress?.chapterId, chapterSourceId: item.chapterSourceId || item.progress?.sourceId, chapterLabel: item.chapterLabel || item.progress?.label, page: item.page ?? item.progress?.page ?? 0, pageCount: item.pageCount ?? item.progress?.pageCount ?? 0 });
+  const normalize = item => ({ ...item, cover: /^https?:\/\/uploads\./i.test(item.cover || '') ? null : item.cover, chapterId: item.chapterId || item.progress?.chapterId, chapterSourceId: item.chapterSourceId || item.progress?.sourceId, chapterLabel: item.chapterLabel || item.progress?.label, page: item.page ?? item.progress?.page ?? 0, pageCount: item.pageCount ?? item.progress?.pageCount ?? 0 });
   try { const data = JSON.parse(localStorage.getItem('b-manga-reading-history') || '{}'); S.history = Array.isArray(data) ? Object.fromEntries(data.filter(item => item?.sourceId && item?.mangaId).map(item => [historyKey(item.sourceId, item.mangaId), normalize(item)])) : data && typeof data === 'object' ? data : {}; }
   catch { S.history = {}; }
   S.history = Object.fromEntries(Object.entries(S.history).filter(([, item]) => item?.sourceId && item?.mangaId).map(([key, item]) => [key, normalize(item)]));
+  try { localStorage.setItem('b-manga-reading-history', JSON.stringify(S.history)); } catch {}
 }
 function saveHistory(d, chapter, page = 0, pageCount = 0) {
   const key = historyKey(d.source.id, d.mangaId || d.id);
@@ -97,10 +98,11 @@ function sourceHue(count, total) {
 function pagesForChapter(chapter) { return loadSourcePages(chapter, allSourceProviders(), S.settings.preferredSource); }
 function streamPagesForChapter(chapter) { return streamSourcePages(chapter, allSourceProviders(), S.settings.preferredSource); }
 
-async function loadImageInto(img, url) {
-  if (!url) return;
-  try { img.src = await Net.loadImage(url); }
-  catch (_) { img.classList.add('muted'); }
+async function loadImageInto(img, urls) {
+  for (const url of [...new Set((Array.isArray(urls) ? urls : [urls]).filter(Boolean))]) {
+    try { img.src = await Net.loadImage(url); img.classList.remove('muted'); return; } catch {}
+  }
+  img.classList.add('muted');
 }
 
 // ------------------------------------------------------------------ router ---
@@ -195,6 +197,7 @@ async function doSearch() {
         sameTitle.sourceIds.push(...result.sourceIds.filter(id => !sameTitle.sourceIds.includes(id)));
         sameTitle.sourceNames.push(...result.sourceNames.filter(name => !sameTitle.sourceNames.includes(name)));
         sameTitle.cover ||= result.cover;
+        sameTitle.coverCandidates = [...new Set([...(sameTitle.coverCandidates || []), ...(result.coverCandidates || []), result.cover].filter(Boolean))];
         const index = S.search.results.indexOf(sameTitle);
         const badge = $('#results')?.children[index]?.querySelector('.source-count');
         if (badge) {
@@ -229,7 +232,7 @@ function renderSearchResults() {
       onclick: () => { S.selectedTitle = r.title; location.hash = '#/manga/' + encodeURIComponent(r.sourceId) + '/' + encodeURIComponent(r.id); },
     });
     const img = host.querySelector('img.cov');
-    loadImageInto(img, r.cover);
+    loadImageInto(img, r.coverCandidates?.length ? r.coverCandidates : r.cover);
 
   }
   empty.hidden = !!S.search.results.length || !S.search.query;
@@ -277,7 +280,6 @@ async function renderDetail(sourceId, mangaId) {
   const src = sourceById(sourceId);
   if (!src) { location.hash = '#/search'; return; }
   main.innerHTML = `<div class="empty">loading…</div>`;
-  const metadataRequest = S.selectedTitle ? mangaDexMetadata(S.selectedTitle).catch(() => null) : null;
 
   let d;
   try {
@@ -317,15 +319,7 @@ async function renderDetail(sourceId, mangaId) {
   $('#d-meta1').textContent = [d.status, d.year].filter(Boolean).join(' · ');
   $('#d-meta2').textContent = [d.authors && d.authors.join(', '), d.genres && d.genres.join(', ')].filter(Boolean).join(' · ');
   $('#d-desc').textContent = (d.description || '').slice(0, 1200);
-  (metadataRequest || mangaDexMetadata(d.title).catch(() => null)).then(meta => {
-    if (S.detail !== d) return;
-    if (meta?.cover) { d.cover = meta.cover; detailImage.src = meta.cover; }
-    else loadImageInto(detailImage, d.cover);
-    if (!meta) return;
-    if (meta.description) { d.description = meta.description; $('#d-desc').textContent = meta.description.slice(0, 1200); }
-    d.status = meta.status || d.status; d.year = meta.year || d.year;
-    $('#d-meta1').textContent = [d.status, d.year].filter(Boolean).join(' · ');
-  }).catch(() => loadImageInto(detailImage, d.cover));
+  loadImageInto(detailImage, [...(d.metadataProviders || []).map(provider => provider.cover), d.cover]);
   $('#d-chapters').textContent = d.chapters.length + ` chapters — ${S.settings.chapterOrder === 'asc' ? 'oldest' : 'newest'} first`;
   if (!d.chapters.length) $('#chlist').innerHTML = `<div class="chapter-empty">No chapters were returned by ${esc(src.name)}. Try the MangaTown source, or check the selected relay in Settings.</div>`;
 
@@ -474,7 +468,7 @@ function renderSettings() {
     label: 'Network backend', value: st.backend,
     options: [
       { value: 'auto', text: 'Auto: direct → Pulsar → WISP' },
-      { value: 'direct', text: 'Direct fetch only' },
+      { value: 'direct', text: 'Prefer direct (CORS-blocked sites use tunnels)' },
       { value: 'pulsar', text: 'Pulsar tunnel' },
       { value: 'wisp', text: 'WISP relay' },
     ],
