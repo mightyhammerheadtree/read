@@ -261,7 +261,7 @@ export async function loadImage(url, referer) {
   const request = tryChain(url, { referer, timeout: 60000 }, async (res, b) => {
     if (res.status >= 400) {
       const err = new FinalError('HTTP ' + res.status + ' loading image via ' + b);
-      if (res.status === 403 || res.status === 407 || res.status === 408 || res.status === 429 || res.status >= 500) err.final = false;
+      if (res.status === 403 || res.status === 404 || res.status === 407 || res.status === 408 || res.status === 429 || res.status >= 500) err.final = false;
       throw err;
     }
     const ct = res.headers && res.headers.get ? (res.headers.get('content-type') || '') : '';
