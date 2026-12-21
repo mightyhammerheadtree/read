@@ -457,7 +457,7 @@ function renderSettings() {
       <div class="statusline">
         Pulsar carries raw TCP over WebRTC DataChannels; TLS+HTTP inside the tunnel is
         libcurl.js (bundled locally, LGPL-3.0). WISP relays are the same stack over
-        websockets. COI headers are not required by this libcurl build; Pulsar needs HTTPS and working WebRTC/UDP reachability. Auto races both tunnel relays and uses the first validated response.
+        websockets. COI headers are not required by this libcurl build; Pulsar needs HTTPS and working WebRTC/UDP reachability. Auto tries direct fetch first where allowed, then Pulsar and WISP in order.
       </div>
     </div>
 
