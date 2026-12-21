@@ -421,6 +421,12 @@ async function renderDetail(sourceId, mangaId) {
     }
     openReader(d, idx);
   };
+  const continueReading = () => {
+    if (!d.chapters.length) return;
+    const savedIndex = historyItem && d.chapters.findIndex(ch =>
+      ch.id === historyItem.chapterId && (ch.sourceId || d.source.id) === historyItem.chapterSourceId);
+    readAt(savedIndex >= 0 ? savedIndex : firstChapterIndex(d.chapters));
+  };
 
   const chapterOrderLabel = () => S.settings.chapterOrder === 'asc' ? 'Oldest first' : 'Newest first';
   const toggleChapterOrder = () => {
