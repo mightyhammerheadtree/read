@@ -1,10 +1,9 @@
-// Network layer: routes requests through browser fetch, then optional browser
-// tunnels. Direct browser fetch remains CORS-limited; tunnel transports use
-// libcurl.js for TLS/HTTP and retry on access-denied / relay-level errors.
+// Network layer: race isolated Pulsar and WISP tunnel transports in auto mode;
+// selected relay modes fall back to the other relay. libcurl.js provides TLS/HTTP.
 //
-//   direct  – browser fetch (only works for CORS-enabled origins)
-//   pulsar  – WebRTC DataChannel TCP tunnel
-//   wisp    – Wisp WebSocket relay
+//   auto    – race Pulsar and WISP; use the first validated response
+//   pulsar  – try Pulsar, then WISP
+//   wisp    – try WISP, then Pulsar
 //
 // libcurl.js (vendor/, LGPL-3.0) provides the TLS/HTTP stack for the two
 // tunnel backends; its transport is either the built-in wisp client or our
@@ -18,11 +17,14 @@ export const Net = {
   pulsarPort: 4393,
   wispUrl: 'wss://truffled.lol/wisp/',
 
-  _libcurl: null,             // loaded module
-  _libcurlPromise: null,      // deduplicates concurrent WASM initialization
-  _session: null,             // libcurl HTTPSession for the active tunnel
-  _sessionBackend: null,      // which backend the session is bound to
-  _tunnelQueue: Promise.resolve(),
+  _libcurl: null,             // most recently loaded tunnel module
+  _libcurlPromise: null,
+  _libcurlByBackend: new Map(),
+  _libcurlPromises: new Map(),
+  _sessions: new Map(),
+  _tunnelQueues: new Map(),
+  _session: null,             // most recently used HTTPSession
+  _sessionBackend: null,
   _tunnel: null,              // PulsarTunnel
   _sticky: new Map(),         // host -> backend that worked recently
   _imgCache: new Map(),       // url -> blobUrl (bounded)
@@ -45,29 +47,13 @@ function hostOf(url) {
   try { return new URL(url).hostname; } catch (_) { return url; }
 }
 
-// These source/image hosts either reject browser origins or omit CORS headers.
-// Avoid the doomed native fetch (and its noisy console CORS error) and start on
-// the proxy transports directly.
-const TUNNEL_ONLY_HOSTS = [
-  // Reader/search pages and image hosts that reject browser CORS.
-  'weebcentral.com', 'fanfox.net', 'mangafox.me', 'mangatown.com',
-  'mangataro.org', 'mangataro.yachts',
-];
-function isTunnelOnly(url) {
-  const host = hostOf(url);
-  return TUNNEL_ONLY_HOSTS.some(domain => host === domain || host.endsWith('.' + domain));
-}
-
 // -- backend ordering & sticky success ----------------------------------------
 
-function backendChain(url, explicit) {
-  if (explicit && explicit !== 'auto') return explicit === 'direct' && isTunnelOnly(url) ? ['pulsar', 'wisp'] : [explicit];
-  const base = isTunnelOnly(url) ? ['pulsar', 'wisp', 'direct'] : ['direct', 'pulsar', 'wisp'];
-  const chain = [];
-  const s = Net._sticky.get(hostOf(url));
-  if (s && base.includes(s)) chain.push(s);
-  for (const b of base) if (!chain.includes(b)) chain.push(b);
-  return chain;
+function backendChain(_url, explicit) {
+  const selected = explicit || Net.backend;
+  if (selected === 'pulsar') return ['pulsar', 'wisp'];
+  if (selected === 'wisp') return ['wisp', 'pulsar'];
+  return ['pulsar', 'wisp'];
 }
 
 function markSuccess(backend, url) {
@@ -90,23 +76,6 @@ export function status() {
   };
 }
 
-// -- direct backend ------------------------------------------------------------
-
-async function directFetch(url, opts) {
-  // Browsers on HTTPS block HTTP subresource fetches before CORS fallback can run.
-  // Skip native fetch so HTTP-only cover/image hosts go straight to a tunnel.
-  if (location.protocol === 'https:' && /^http:\/\//i.test(url)) throw new Error('insecure URL requires tunnel transport');
-  const headers = normalizeHeaders(opts.headers, url);
-  const res = await fetch(url, {
-    method: opts.method || 'GET',
-    headers,
-    body: opts.body,
-    signal: opts.timeout ? AbortSignal.timeout(opts.timeout) : undefined,
-    redirect: 'follow',
-  });
-  return res;
-}
-
 // Non-retryable upstream response. Retryable source blocks are explicitly
 // marked non-final by the response validators below.
 class FinalError extends Error {
@@ -115,24 +84,27 @@ class FinalError extends Error {
 
 // -- tunnel backends (libcurl.js) ----------------------------------------------
 
-async function loadLibcurl() {
-  if (Net._libcurl) return Net._libcurl;
-  if (Net._libcurlPromise) return Net._libcurlPromise;
-  Net._libcurlPromise = (async () => {
-    const mod = await import('./vendor/libcurl.mjs');
+async function loadLibcurl(backend) {
+  if (Net._libcurlByBackend.has(backend)) return Net._libcurlByBackend.get(backend);
+  if (Net._libcurlPromises.has(backend)) return Net._libcurlPromises.get(backend);
+  const promise = (async () => {
+    // Each relay gets an isolated module/WASM instance so their transports can
+    // issue requests concurrently without mutating one shared libcurl transport.
+    const mod = await import(`./vendor/libcurl.mjs?backend=${backend}`);
     const lib = mod.libcurl || mod.default;
-    // Concurrent fallback requests must share one WASM initialization.
     await lib.load_wasm(new URL('./vendor/libcurl.wasm', import.meta.url).href);
+    Net._libcurlByBackend.set(backend, lib);
     Net._libcurl = lib;
     return lib;
   })();
-  try { return await Net._libcurlPromise; }
-  catch (error) { Net._libcurlPromise = null; throw error; }
+  Net._libcurlPromises.set(backend, promise);
+  try { return await promise; }
+  catch (error) { Net._libcurlPromises.delete(backend); throw error; }
 }
 
 async function tunnelFetchUnlocked(url, opts) {
-  const lib = await loadLibcurl();
   const backend = opts._backend; // 'pulsar' | 'wisp'
+  const lib = await loadLibcurl(backend);
 
   if (backend === 'pulsar') {
     // WebRTC can take ~30s to fail; don't retry the tunnel again for a while.
@@ -149,7 +121,7 @@ async function tunnelFetchUnlocked(url, opts) {
       emit();
       throw e;
     }
-    if (Net._sessionBackend !== 'pulsar') {
+    if (!Net._sessions.has(backend)) {
       // libcurl.js constructs custom transports with `new`. Its socket factory
       // is an arrow function, so wrap it in a constructible function that
       // explicitly returns the WebSocket-shaped DataChannel adapter.
@@ -157,19 +129,20 @@ async function tunnelFetchUnlocked(url, opts) {
       lib.transport = function (url) { return makeSocket(url); };
       lib.set_websocket('wss://pulsar-tunnel.local/');
       Net._session = new lib.HTTPSession();
-      Net._sessionBackend = 'pulsar';
+      Net._sessions.set(backend, Net._session);
+      Net._sessionBackend = backend;
     }
   } else { // wisp
-    if (Net._sessionBackend !== 'wisp') {
-      if (Net._tunnel) { Net._tunnel.close(); Net._tunnel = null; }
+    if (!Net._sessions.has(backend)) {
       lib.transport = 'wisp';
       lib.set_websocket(Net.wispUrl);
       Net._session = new lib.HTTPSession();
-      Net._sessionBackend = 'wisp';
+      Net._sessions.set(backend, Net._session);
+      Net._sessionBackend = backend;
     }
   }
 
-  const session = Net._session;
+  const session = Net._sessions.get(backend);
   const headers = normalizeHeaders(opts.headers, url);
   if (opts.referer) headers['Referer'] = opts.referer;
   const res = await session.fetch(url, {
@@ -182,12 +155,14 @@ async function tunnelFetchUnlocked(url, opts) {
   return res;
 }
 
-// libcurl uses a shared session/transport internally; serialize tunnel requests
-// to avoid races while a transport is active.
+// Keep each backend serialized internally, while allowing Pulsar and WISP to
+// run concurrently against their isolated libcurl module instances.
 async function tunnelFetch(url, opts) {
-  const previous = Net._tunnelQueue;
+  const backend = opts._backend;
+  const previous = Net._tunnelQueues.get(backend) || Promise.resolve();
   let release;
-  Net._tunnelQueue = new Promise(resolve => { release = resolve; });
+  const queued = new Promise(resolve => { release = resolve; });
+  Net._tunnelQueues.set(backend, queued);
   await previous;
   try { return await tunnelFetchUnlocked(url, opts); }
   finally { release(); }
@@ -198,27 +173,31 @@ async function tunnelFetch(url, opts) {
 // and throws to trigger failover to the next backend (e.g. a bot-challenge
 // HTML page masquerading as a 200).
 
-async function fetchVia(b, url, opts) {
-  if (b === 'direct') return directFetch(url, opts);
-  return tunnelFetch(url, Object.assign({ _backend: b }, opts));
+async function fetchVia(backend, url, opts) {
+  return tunnelFetch(url, Object.assign({ _backend: backend }, opts));
 }
 
 async function tryChain(url, opts, handle) {
-  const chain = backendChain(url, opts.backend || Net.backend);
+  const selected = opts.backend || Net.backend;
+  const chain = backendChain(url, selected);
+  const attempt = async backend => {
+    const res = await fetchVia(backend, url, opts);
+    const out = await handle(res, backend);
+    markSuccess(backend, url);
+    return out;
+  };
+  if (selected === 'auto') {
+    // Promise.any returns the first backend that produces a validated response;
+    // the other attempt remains isolated and cannot change the winner's data.
+    return Promise.any(chain.map(attempt));
+  }
   let lastErr = null;
-  for (const b of chain) {
-    if (b === 'direct' && (opts.noDirect || isTunnelOnly(url))) continue;
-    try {
-      const res = await fetchVia(b, url, opts);
-      const out = await handle(res, b);
-      markSuccess(b, url);
-      return out;
-    } catch (e) {
-      lastErr = e;
-      // the origin server itself rejected the request — do not try other backends
-      if (e && e.final) throw e;
-      // demote a sticky backend that stops delivering valid responses
-      if (Net._sticky.get(hostOf(url)) === b) Net._sticky.delete(hostOf(url));
+  for (const backend of chain) {
+    try { return await attempt(backend); }
+    catch (error) {
+      lastErr = error;
+      if (error?.final) throw error;
+      if (Net._sticky.get(hostOf(url)) === backend) Net._sticky.delete(hostOf(url));
     }
   }
   throw lastErr || new Error('all network backends failed for ' + url);
@@ -304,7 +283,7 @@ export async function loadImage(url, referer) {
 // Reconfigure at runtime (Settings view).
 export function configure(cfg = {}) {
   if (cfg.backend && Net.backend !== cfg.backend) {
-    Net.backend = cfg.backend === 'server' ? 'auto' : cfg.backend;
+    Net.backend = ['server', 'direct'].includes(cfg.backend) ? 'auto' : cfg.backend;
     Net._sticky.clear();
   }
   if (cfg.pulsarHost) Net.pulsarHost = cfg.pulsarHost;
@@ -313,6 +292,7 @@ export function configure(cfg = {}) {
   if (cfg.resetTunnel) {
     if (Net._tunnel) { Net._tunnel.close(); Net._tunnel = null; }
     Net._session = null;
+    Net._sessions.clear();
     Net._sessionBackend = null;
     // Keep the initialized WASM module alive; re-loading Emscripten WASM can
     // assert. A new HTTPSession is sufficient after transport reconfiguration.

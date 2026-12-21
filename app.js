@@ -1,7 +1,7 @@
 // Amalgam — browser app. Vanilla JS, no frameworks.
 //
 // Views: Search, Settings, manga detail, reader overlay.
-// All source requests use browser fetch with Pulsar/WISP tunnel fallbacks.
+// All source requests use the configured Pulsar/WISP tunnel strategy.
 
 import Net from './net.js';
 import { sources, sourceCatalog, aggregateSourceDetails, loadSourcePages, streamSourcePages, searchAll, metaLookup } from './connectors.js';
@@ -45,7 +45,7 @@ function loadSettings() {
   try { Object.assign(S.settings, JSON.parse(localStorage.getItem('amalgam') || '{}')); } catch (_) {}
   const stored = S.settings;
   S.settings = Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), stored);
-  if (S.settings.backend === 'server') S.settings.backend = 'auto';
+  if (S.settings.backend === 'server' || S.settings.backend === 'direct') S.settings.backend = 'auto';
   if (!['asc', 'desc'].includes(S.settings.chapterOrder)) S.settings.chapterOrder = 'desc';
   if (!Array.isArray(S.settings.customSites)) S.settings.customSites = [];
   const pageSources = sources(S.settings.customSites);
@@ -457,7 +457,7 @@ function renderSettings() {
       <div class="statusline">
         Pulsar carries raw TCP over WebRTC DataChannels; TLS+HTTP inside the tunnel is
         libcurl.js (bundled locally, LGPL-3.0). WISP relays are the same stack over
-        websockets. COI headers are not required by this libcurl build; Pulsar needs HTTPS and working WebRTC/UDP reachability. In auto mode, the first successful backend is remembered per host.
+        websockets. COI headers are not required by this libcurl build; Pulsar needs HTTPS and working WebRTC/UDP reachability. Auto races both tunnel relays and uses the first validated response.
       </div>
     </div>
 
@@ -474,10 +474,9 @@ function renderSettings() {
   settingsScope.select($('#s-backend-slot'), {
     label: 'Network backend', value: st.backend,
     options: [
-      { value: 'auto', text: 'Auto: direct → Pulsar → WISP' },
-      { value: 'direct', text: 'Prefer direct (CORS-blocked sites use tunnels)' },
-      { value: 'pulsar', text: 'Pulsar tunnel' },
-      { value: 'wisp', text: 'WISP relay' },
+      { value: 'auto', text: 'auto' },
+      { value: 'pulsar', text: 'pulsar' },
+      { value: 'wisp', text: 'wisp' },
     ],
   });
   settingsScope.select($('#s-chapter-order-slot'), {
