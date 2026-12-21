@@ -76,13 +76,14 @@ export async function searchAll(query, page = 1, catalog = sourceCatalog()) {
         group = groups.get(groupKey);
       }
       if (!group) {
-        group = { ...item, coverCandidates: item.cover ? [item.cover] : [], sourceId: source.id, sourceName: source.name, sourceIds: [], sourceNames: [] };
+        group = { ...item, coverCandidates: item.cover ? [item.cover] : [], sourceId: source.id, sourceName: source.name, sourceItems: {}, sourceIds: [], sourceNames: [] };
         groups.set(groupKey, group);
       }
       if (!group.sourceIds.includes(source.id)) {
         group.sourceIds.push(source.id);
         group.sourceNames.push(source.name);
       }
+      group.sourceItems[source.id] = { id: item.id, title: item.title, cover: item.cover || null };
       if (item.cover && !group.coverCandidates.includes(item.cover)) group.coverCandidates.push(item.cover);
       if (!group.cover && item.cover) group.cover = item.cover;
     }
