@@ -64,6 +64,7 @@ img { display:block; max-width:100%; }
 .recent-section h2 { margin:.4rem 0 .9rem; font:620 1.2rem var(--z-font-display); }
 .bm-wordmark { font:620 1rem var(--z-font-display); letter-spacing:.02em; }
 #main.z-main,.z-main { width:100%; max-width:none; margin:0; padding:5.2rem clamp(.8rem,3vw,2.5rem) 4rem; }
+#main.detail-page { padding-inline:clamp(1rem,3vw,3rem); }
 #settings-backdrop { position:fixed; inset:0; z-index:119; background:#000b; backdrop-filter:blur(3px); }
 #settings-backdrop[hidden],#settings-drawer[hidden] { display:none; }
 #settings-drawer { position:fixed; inset:0 auto 0 0; z-index:120; width:min(25rem,92vw); overflow:auto; padding:1rem; border-right:1px solid #303030; background:#090909; box-shadow:1rem 0 4rem #0009; }
@@ -97,8 +98,8 @@ img { display:block; max-width:100%; }
 .card .add { position:absolute; top:.8rem; right:.8rem; width:2.1rem; min-height:2.1rem; padding:0; background:#000b; }
 .card .add.in { color:var(--m3c-primary); }
 .empty { padding:2rem 1rem; color:var(--m3c-on-surface-variant); text-align:center; }
-.detail-back-row,.detail { width:100%; max-width:100rem; margin-inline:auto; }
-.detail { --detail-cover-width:clamp(15rem,26vw,24rem); --detail-cover-height:clamp(22.5rem,39vw,36rem); display:grid; grid-template-columns:var(--detail-cover-width) minmax(0,1fr); gap:clamp(1.5rem,3vw,3rem); align-items:stretch; height:calc(var(--detail-cover-height) + 3.9rem); }
+.detail-back-row,.detail { width:100%; max-width:none; margin-inline:auto; }
+.detail { --detail-cover-width:clamp(16rem,29vw,31rem); --detail-cover-height:clamp(24rem,43.5vw,46.5rem); display:grid; grid-template-columns:var(--detail-cover-width) minmax(0,1fr); gap:clamp(1.5rem,3vw,3rem); align-items:stretch; height:calc(var(--detail-cover-height) + 3.9rem); }
 .detail-back-row { margin-bottom:1rem; }
 .detail-media { display:flex; min-width:0; flex-direction:column; }
 .detail-media > img.cov { display:block; width:100%; height:var(--detail-cover-height); object-fit:contain; border-radius:14px; background:#141414; }
@@ -106,9 +107,9 @@ img { display:block; max-width:100%; }
 .continue-reading-action .m3-container { width:100%; height:3rem; min-height:3rem; border-radius:12px; font-size:.96rem; font-weight:700; }
 .detail-back-button.m3-container,.detail-back-button.m3-container:hover,.detail-back-button.m3-container:active { min-width:6rem; min-height:2.8rem; padding-inline:1.2rem; border:0!important; background:#fff!important; color:#080808!important; font-weight:700; transform:none!important; transition:none!important; }
 .detail-copy { display:flex; min-width:0; min-height:0; flex-direction:column; }
-.detail-copy h1 { margin:0 0 .7rem; font:620 clamp(1.8rem,2.9vw,2.8rem)/1.15 var(--z-font-display); }
-.desc { max-width:85ch; max-height:10.2rem; margin:.8rem 0 1.1rem; overflow:hidden; white-space:pre-line; color:var(--m3c-on-surface-variant); font-size:.97rem; line-height:1.7; }
-.detail-chapters { display:flex; min-height:9rem; flex:1 1 auto; flex-direction:column; margin-top:auto; padding:1rem; overflow:hidden; border:1px solid #292929; border-radius:16px; background:#090909; }
+.detail-copy h1 { margin:0 0 .8rem; font:620 clamp(2rem,3.5vw,3.5rem)/1.12 var(--z-font-display); }
+.desc { max-width:90ch; max-height:11.5rem; margin:1rem 0 1.35rem; overflow:hidden; white-space:pre-line; color:var(--m3c-on-surface-variant); font-size:clamp(.97rem,1.05vw,1.1rem); line-height:1.7; }
+.detail-chapters { display:flex; min-height:9rem; flex:1 1 auto; flex-direction:column; margin-top:auto; padding:clamp(1rem,1.5vw,1.5rem); overflow:hidden; border:1px solid #292929; border-radius:16px; background:#090909; }
 .detail-chapters > .meta-line { margin:0 0 .6rem; font-size:.9rem; }
 .detail-source-row { display:flex; flex-direction:column; gap:.55rem; margin:0 0 .7rem; }
 .chapter-source-controls { display:flex; align-items:center; gap:.5rem; width:min(30rem,100%); }
@@ -117,6 +118,7 @@ img { display:block; max-width:100%; }
 .chapter-source-controls .m3-container { width:100%; }
 .chapter-order-toggle.m3-container { width:8.3rem!important; min-width:8.3rem; white-space:nowrap; }
 .detail-chapters .chapterlist { min-height:0; max-height:none; flex:1 1 auto; }
+.detail-chapters .chapterlist.single-entry { height:auto; min-height:0; max-height:none; flex:0 0 auto; overflow:visible; border:0; background:transparent; }
 .meta-line,.muted,.statusline { color:var(--m3c-on-surface-variant); }
 .meta-line { margin:.25rem 0; font-size:.85rem; }
 .small { font-size:.78rem; }
