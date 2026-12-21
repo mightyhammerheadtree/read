@@ -364,21 +364,14 @@ async function renderDetail(sourceId, mangaId) {
       let mangaId = S.selectedSourceItems?.[source.id]?.id;
       if (!mangaId) {
         const key = title => String(title || '').normalize('NFKC').toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-        const aliases = {
-          attackontitan: ['Shingeki no Kyojin', '進撃の巨人'],
-          shingekinokyojin: ['Attack on Titan', '進撃の巨人'],
-          bnh: ['Boku no Hero Academia', 'My Hero Academia'],
-          myheroacademia: ['Boku no Hero Academia', '僕のヒーローアカデミア'],
-        };
-        const queries = [d.title, ...(aliases[key(d.title)] || [])];
-        let match = null;
-        for (const query of queries) {
-          const queryResults = await searchSource(source, query, 1);
-          match = (queryResults || []).find(item => key(item.title) === key(d.title) || queries.some(alias => key(item.title) === key(alias)));
-          if (match) break;
+        const queryResults = await searchSource(source, d.title, 1);
+        const queryKey = key(d.title);
+        const matches = (queryResults || []).filter(item =>
+          key(item.title) === queryKey || (item.alternateTitles || []).some(title => key(title) === queryKey));
+        if (matches.length !== 1) {
+          throw new Error(matches.length ? 'Several titles matched; choose the MangaTaro title explicitly.' : 'No exact title or alternate-title match found.');
         }
-        if (!match) throw new Error('No title match found. Tried: ' + queries.join(', '));
-        mangaId = match.id;
+        mangaId = matches[0].id;
       }
       const next = await aggregateSourceDetails(source, mangaId, allSourceProviders());
       if (request !== sourceRequest || S.detail !== d) return;
