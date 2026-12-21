@@ -152,6 +152,7 @@ window.addEventListener('hashchange', route);
 // ------------------------------------------------------------------ search ---
 
 async function renderSearch() {
+  $('#main').classList.remove('detail-page');
   searchCardScope?.destroy();
   searchCardScope = createScope();
   searchPagerScope?.destroy();
@@ -294,6 +295,7 @@ function firstChapterIndex(chapters) {
 
 async function renderDetail(sourceId, mangaId) {
   const main = $('#main');
+  main.classList.add('detail-page');
   let src = sourceById(sourceId);
   if (!src) { location.hash = '#/search'; return; }
   main.innerHTML = `<div class="empty">loading…</div>`;
@@ -443,6 +445,7 @@ async function renderDetail(sourceId, mangaId) {
   const list = $('#chlist');
   const renderChapterList = () => {
     chapterScope.destroy(); chapterScope = createScope();
+    list.classList.toggle('single-entry', d.chapters.length === 1);
     list.replaceChildren();
     const chapterTotal = d.chapterCount || d.chapters.length;
     $('#d-chapters').textContent = `${chapterTotal} chapters · ${src.name}`;
