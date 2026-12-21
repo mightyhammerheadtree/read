@@ -44,7 +44,7 @@ function hostOf(url) {
 }
 
 const TUNNEL_ONLY_HOSTS = [
-  'weebcentral.com', 'fanfox.net', 'mangafox.me',
+  'fanfox.net', 'mangafox.me',
   'mangatown.com', 'mangataro.org', 'mangataro.yachts',
 ];
 function isTunnelOnly(url) {
