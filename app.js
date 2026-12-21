@@ -750,16 +750,13 @@ function drainReaderPageQueue(R) {
     (async () => {
       try {
         let blobUrl;
-        let imageError;
-        for (let attempt = 0; attempt < 4; attempt++) {
+        for (let attempt = 0; attempt < 2; attempt++) {
           try { blobUrl = await Net.loadImage(page.url, page.referer); break; }
           catch (error) {
-            imageError = error;
-            if (attempt === 3) throw error;
-            await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
+            if (attempt) throw error;
+            await new Promise(resolve => setTimeout(resolve, 600));
           }
         }
-        if (!blobUrl && imageError) throw imageError;
         if (!blobUrl) throw new Error(`Image request failed: ${page.url}`);
         if (S.reader !== R || !ph.isConnected) return;
         const img = document.createElement('img');

@@ -246,25 +246,18 @@ export async function getDOM(url, opts = {}) {
   return new DOMParser().parseFromString(text, 'text/html');
 }
 
-// Check image existence without downloading its full body. MangaTaro uses
-// sequentially named pages when its static HTML omits the client-rendered list.
+// Probe a sequential MangaTaro image URL with one byte of an actual GET. Some
+// storage responses advertise the full image length to HEAD without returning
+// a body; libcurl then reports CURLE_PARTIAL_FILE (18) before discovery yields
+// its first page. A ranged GET avoids that malformed HEAD response.
 export async function checkImage(url, referer) {
-  try {
-    return await tryChain(url, { method: 'HEAD', referer, timeout: 25000 }, async (res, backend) => {
-      if (res.status === 404) { const error = new FinalError(`HTTP 404 probing image via ${backend}`); error.final = true; throw error; }
-      if (res.status === 405 || res.status === 501) { const error = new Error('HEAD image probe unsupported'); error.headUnsupported = true; throw error; }
-      if (res.status >= 400) throw new Error(`HTTP ${res.status} probing image via ${backend}`);
-      const type = res.headers?.get?.('content-type') || '';
-      if (type && !type.startsWith('image') && !type.startsWith('application/octet-stream')) throw new Error(`not an image via ${backend} (${type})`);
-      return true;
-    });
-  } catch (error) {
-    if (!error.headUnsupported && !/HEAD image probe unsupported/.test(error.message || '')) throw error;
-  }
   return tryChain(url, { method: 'GET', headers: { Range: 'bytes=0-0' }, referer, timeout: 25000 }, async (res, backend) => {
     if (res.status === 404) { const error = new FinalError(`HTTP 404 probing image via ${backend}`); error.final = true; throw error; }
     if (res.status >= 400) throw new Error(`HTTP ${res.status} probing image via ${backend}`);
-    try { await res.body?.cancel(); } catch {}
+    const type = res.headers?.get?.('content-type') || '';
+    if (type && !type.startsWith('image') && !type.startsWith('application/octet-stream')) throw new Error(`not an image via ${backend} (${type})`);
+    if (res.status === 206) await res.arrayBuffer(); // Consume the requested byte so the transfer completes cleanly.
+    else try { await res.body?.cancel(); } catch {} // Range-ignoring servers may return the full image.
     return true;
   });
 }

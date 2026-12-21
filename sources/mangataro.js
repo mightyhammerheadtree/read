@@ -182,26 +182,15 @@ export const mangataro = {
       for (let pageNumber = start; pageNumber < start + 500; pageNumber++) {
         const candidate = `${directory}${String(pageNumber).padStart(digits.length, '0')}.${extension}${query}`;
         onProgress?.({ status: `Checking next image URL… ${probedCount} found` });
-        let probeError;
-        let exists = false;
-        for (let attempt = 0; attempt < 3; attempt++) {
-          try {
-            await Net.checkImage(candidate, url);
-            exists = true;
-            break;
-          } catch (error) {
-            probeError = error;
-            if (/HTTP 404 probing image/i.test(error.message || '')) break;
-            if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 350 * (attempt + 1)));
-          }
+        try {
+          await Net.checkImage(candidate, url);
+          probedCount++;
+          urls.push(candidate);
+          yield { url: candidate, referer: url, sourceId: 'mangataro' };
+        } catch (error) {
+          if (/HTTP 404 probing image/i.test(error.message || '')) break;
+          throw error;
         }
-        if (!exists) {
-          if (/HTTP 404 probing image/i.test(probeError?.message || '')) break;
-          throw probeError || new Error(`Could not verify MangaTaro page ${candidate}`);
-        }
-        probedCount++;
-        urls.push(candidate);
-        yield { url: candidate, referer: url, sourceId: 'mangataro' };
       }
     }
     // Preserve page URLs found directly in reader markup, avoiding duplicates
