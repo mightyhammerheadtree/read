@@ -777,14 +777,19 @@ function renderReaderPages() {
       const p = R.pages[i], ph = placeholders[i];
       if (!p || !ph) continue;
       try {
-        let blobUrl;
-        for (let attempt = 0; attempt < 2; attempt++) {
-          try { blobUrl = await Net.loadImage(p.url, p.referer); break; }
-          catch (error) {
-            if (attempt) throw error;
-            await new Promise(resolve => setTimeout(resolve, 600));
+        let blobUrl, imageError;
+        const candidates = [p.url, ...(p.fallbackUrls || [])];
+        for (let candidateIndex = 0; candidateIndex < candidates.length && !blobUrl; candidateIndex++) {
+          const retries = candidateIndex === 0 ? 2 : 1;
+          for (let attempt = 0; attempt < retries; attempt++) {
+            try { blobUrl = await Net.loadImage(candidates[candidateIndex], p.referer); break; }
+            catch (error) {
+              imageError = error;
+              if (attempt + 1 < retries) await new Promise(resolve => setTimeout(resolve, 600));
+            }
           }
         }
+        if (!blobUrl) throw imageError || new Error('image unavailable');
         if (S.reader !== R) return;
         const img = document.createElement('img');
         img.src = blobUrl; img.alt = String(i + 1); img.loading = 'lazy';
