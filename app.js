@@ -315,9 +315,9 @@ async function renderDetail(sourceId, mangaId) {
   let historyItem = S.history[historyKey(sourceId, mangaId)];
 
   main.innerHTML = `
-    <div class="row detail-back-row"><span id="back"></span></div>
     <section class="detail">
       <div class="detail-media">
+        <div class="row detail-back-row"><span id="back"></span></div>
         <img class="cov" alt="">
         <div class="continue-reading-action"><span id="continue"></span></div>
       </div>
@@ -326,8 +326,11 @@ async function renderDetail(sourceId, mangaId) {
         <div class="meta-line" id="d-meta1"></div>
         <div class="meta-line" id="d-meta2"></div>
         <div class="desc" id="d-desc"></div>
-        <div class="detail-source-row"><div class="chapter-source-controls"><span id="d-source-slot"></span><span id="d-order-slot"></span></div><div class="meta-line" id="d-chapters"></div></div>
-        <div class="chapterlist" id="chlist"></div>
+        <section class="detail-chapters">
+          <div class="meta-line" id="d-chapters"></div>
+          <div class="detail-source-row"><div class="chapter-source-controls"><span id="d-source-slot"></span><span id="d-order-slot"></span></div></div>
+          <div class="chapterlist" id="chlist"></div>
+        </section>
       </div>
     </section>
     `;
@@ -358,7 +361,7 @@ async function renderDetail(sourceId, mangaId) {
   viewScope.onCleanup(() => { detailActionsScope.destroy(); chapterScope.destroy(); });
   const renderDetailActions = () => {
     detailActionsScope.destroy(); detailActionsScope = createScope();
-    detailActionsScope.button($('#back'), { label: 'Back', title: 'Back', variant: 'filled', className: 'detail-back-button', onclick: () => history.back() });
+    detailActionsScope.button($('#back'), { label: 'Back', title: 'Back to search', variant: 'filled', className: 'detail-back-button', onclick: () => { location.hash = '#/search'; } });
     detailActionsScope.button($('#continue'), { label: 'Continue reading', variant: 'filled', size: 'm', className: 'continue-reading-button', disabled: !d.chapters.length, onclick: continueReading });
     detailActionsScope.button($('#d-order-slot'), { label: chapterOrderLabel(), variant: 'outlined', size: 'm', className: 'chapter-order-toggle', title: 'Toggle chapter order', onclick: toggleChapterOrder });
     const sourceOptions = allSourceProviders().filter(source => typeof source.adapter.search === 'function')
@@ -747,13 +750,16 @@ function drainReaderPageQueue(R) {
     (async () => {
       try {
         let blobUrl;
-        for (let attempt = 0; attempt < 2; attempt++) {
+        let imageError;
+        for (let attempt = 0; attempt < 4; attempt++) {
           try { blobUrl = await Net.loadImage(page.url, page.referer); break; }
           catch (error) {
-            if (attempt) throw error;
-            await new Promise(resolve => setTimeout(resolve, 600));
+            imageError = error;
+            if (attempt === 3) throw error;
+            await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
           }
         }
+        if (!blobUrl && imageError) throw imageError;
         if (!blobUrl) throw new Error(`Image request failed: ${page.url}`);
         if (S.reader !== R || !ph.isConnected) return;
         const img = document.createElement('img');
