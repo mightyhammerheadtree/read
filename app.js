@@ -5,7 +5,8 @@
 
 import Net from './net.js';
 import { sources, sourceCatalog, aggregateSourceDetails, loadSourcePages, streamSourcePages, searchAll, search as searchSource, metaLookup } from './connectors.js';
-import { makeZip, saveBlob } from './zip.js';
+import { saveBlob } from './zip.js';
+import { makePdf } from './pdf.js';
 import { createScope, showSnackbar } from './m3-ui.js';
 import * as M3 from './assets/m3svelte.js';
 
@@ -119,7 +120,7 @@ async function loadImageInto(img, urls) {
 
 function renderHeader() {
   headerScope.destroy(); headerScope = createScope();
-  headerScope.button($('#brand-slot'), { label: 'b', title: 'Toggle settings', variant: 'filled', square: true, className: 'bm-brand', onclick: () => setSettingsOpen($('#settings-drawer').hidden) });
+  headerScope.button($('#brand-slot'), { label: 'b', title: 'Settings', variant: 'filled', square: true, className: 'bm-brand', onclick: () => { if (!$('#reader').hidden) closeReader(); else setSettingsOpen($('#settings-drawer').hidden); } });
   $('#settings-backdrop').onclick = () => setSettingsOpen(false);
   document.addEventListener('keydown', event => { if (event.key === 'Escape') setSettingsOpen(false); });
 }
@@ -143,6 +144,8 @@ function route() {
   searchPagerScope?.destroy(); searchPagerScope = null;
   readerScope?.destroy(); readerScope = null;
   $('#reader').hidden = true;
+  $('#reader-nav').hidden = true;
+  $('.bm-topbar').classList.remove('reader-active');
   if (isDetail) renderDetail(decodeURIComponent(a || ''), decodeURIComponent(b || ''));
   else renderSearch();
 }
@@ -463,8 +466,8 @@ async function renderDetail(sourceId, mangaId) {
         html: `<div class="chapter-content"><div class="cl">${esc(ch.label)}</div><div class="cd">${esc((ch.date || '').slice(0, 10))}</div><span class="cbz-slot"></span></div>`,
       });
       chapterScope.button(host.querySelector('.cbz-slot'), {
-        label: 'CBZ', title: 'Download chapter as CBZ', variant: 'text', size: 's',
-        onclick: event => { event?.stopPropagation?.(); downloadChapterCBZ(d, ch); },
+        label: 'PDF', title: 'Download chapter as PDF', variant: 'text', size: 's',
+        onclick: event => { event?.stopPropagation?.(); downloadChapterPDF(d, ch); },
       });
     });
   };
@@ -474,27 +477,33 @@ async function renderDetail(sourceId, mangaId) {
 
 // ------------------------------------------------------- chapter downloads ---
 
-async function downloadChapterCBZ(d, ch) {
+async function downloadChapterPDF(d, ch) {
   toast('fetching pages…', '');
   let list;
   try { list = await pagesForChapter(ch, d); }
-  catch (e) { toast('failed: ' + e.message, 'err'); return; }
-  const entries = [];
-  for (let i = 0; i < list.length; i++) {
-    try {
+  catch (error) { toast('failed: ' + error.message, 'err'); return; }
+  const pages = [];
+  try {
+    for (let i = 0; i < list.length; i++) {
       const blobUrl = await Net.loadImage(list[i].url, list[i].referer);
-      const buf = new Uint8Array(await (await fetch(blobUrl)).arrayBuffer());
-      const ext = (list[i].url.match(/\.(png|jpe?g|webp|gif)/i) || [])[1] || 'jpg';
-      entries.push({ name: String(i + 1).padStart(4, '0') + '.' + ext, data: buf });
-    } catch (_) {
-      entries.push({ name: String(i + 1).padStart(4, '0') + '.txt', data: new TextEncoder().encode('failed: ' + list[i].url) });
+      const source = await fetch(blobUrl).then(response => response.blob());
+      const bitmap = await createImageBitmap(source);
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width; canvas.height = bitmap.height;
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Could not prepare the page for PDF export.');
+      context.fillStyle = '#fff'; context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(bitmap, 0, 0); bitmap.close();
+      const jpeg = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', .92));
+      if (!jpeg) throw new Error(`Could not encode page ${i + 1} for PDF export.`);
+      pages.push({ data: new Uint8Array(await jpeg.arrayBuffer()), width: canvas.width, height: canvas.height });
+      toast(`Preparing PDF (${i + 1}/${list.length})…`, '');
     }
-    toast(`packaging ${i + 1}/${list.length}…`, '');
-  }
-  const zip = makeZip(entries);
-  const safe = s => String(s).replace(/[^\w .,#()'’-]+/g, '_').slice(0, 80);
-  saveBlob(zip, `${safe(d.title)} - ${safe(ch.label)}.cbz`);
-  toast('CBZ saved (' + (zip.length / 1048576).toFixed(1) + ' MB)', 'ok');
+    const pdf = makePdf(pages);
+    const safe = value => String(value).replace(/[^\w .,#()'’-]+/g, '_').slice(0, 80);
+    saveBlob(pdf, `${safe(d.title)} - ${safe(ch.label)}.pdf`, 'application/pdf');
+    toast(`PDF saved (${(pdf.length / 1048576).toFixed(1)} MB)`, 'ok');
+  } catch (error) { toast('PDF export failed: ' + error.message, 'err'); }
 }
 
 
@@ -636,7 +645,6 @@ function renderReaderControls(d, R) {
     options: [{ value: 'width', text: 'Fit width' }, { value: 'height', text: 'Fit height' }, { value: 'original', text: 'Original size' }],
     onchange: value => { R.fit = value; $('#reader').dataset.fit = value; S.settings.fit = value; saveSettings(); },
   });
-  readerScope.button($('#r-close'), { label: 'Back', title: 'Back to manga details', variant: 'filled', className: 'reader-chapter-button', onclick: closeReader });
   readerScope.button($('#r-prev'), { label: 'Previous', title: 'Previous chapter', variant: 'filled', className: 'reader-chapter-button', onclick: () => navigateReaderChapter('prev') });
   readerScope.button($('#r-next'), { label: 'Next', title: 'Next chapter', variant: 'filled', className: 'reader-chapter-button', onclick: () => navigateReaderChapter('next') });
 }
@@ -650,7 +658,6 @@ function openReader(d, chapterIndex) {
     d, idx: chapterIndex,
     fit: S.settings.fit,
     pages: [], page: 0, loading: true, loadPromise: null,
-    scrapeStatus: '', scrapeHtml: '', scrapeImageCount: null,
     renderedPageCount: 0, pagePlaceholders: [], pageQueue: [], pageLoadsActive: 0,
     pageObserver: null, renderInitialized: false,
   };
@@ -658,6 +665,8 @@ function openReader(d, chapterIndex) {
   S.reader = R;
   const reader = $('#reader');
   reader.hidden = false;
+  $('#reader-nav').hidden = false;
+  $('.bm-topbar').classList.add('reader-active');
   reader.dataset.fit = R.fit;
 
   const ch = d.chapters[R.idx];
@@ -675,13 +684,16 @@ function openReader(d, chapterIndex) {
 }
 
 function closeReader() {
+  const mangaTitle = S.reader?.d.title;
   S.reader?.pageObserver?.disconnect();
   readerScope?.destroy(); readerScope = null;
   $('#reader').hidden = true;
-  $('#r-pages').innerHTML = '';
+  $('#reader-nav').hidden = true;
+  $('.bm-topbar').classList.remove('reader-active');
+  $('#r-pages').replaceChildren();
   document.onkeydown = null;
   S.reader = null;
-  route();
+  if (mangaTitle) setPageTitle(mangaTitle);
 }
 
 async function navigateReaderChapter(direction) {
@@ -719,13 +731,7 @@ async function loadReaderPages() {
   R.loadingStartedAt = Date.now();
   renderReaderPages();
   try {
-    for await (const page of streamPagesForChapter(R.d.chapters[R.idx], update => {
-      if (S.reader !== R) return;
-      R.scrapeStatus = update.status || R.scrapeStatus;
-      if (typeof update.html === 'string') R.scrapeHtml = update.html;
-      if (Number.isFinite(update.imageCount)) R.scrapeImageCount = update.imageCount;
-      renderReaderPages();
-    })) {
+    for await (const page of streamPagesForChapter(R.d.chapters[R.idx])) {
       if (S.reader !== R) return;
       R.pages.push(page);
       renderReaderPages();
@@ -800,44 +806,15 @@ function renderReaderPages() {
     }
   }
 
-  let diagnostics = $('.reader-scrape-diagnostics', box);
-  if (R.scrapeStatus || R.scrapeHtml || R.error) {
-    if (!diagnostics) {
-      diagnostics = document.createElement('section');
-      diagnostics.className = 'reader-scrape-diagnostics';
-      diagnostics.style.cssText = 'width:min(96%,70rem);padding:1rem;margin:.5rem auto;background:var(--m3c-surface-container, #222);border-radius:12px;white-space:pre-wrap;overflow-wrap:anywhere';
-      const status = document.createElement('div');
-      status.className = 'reader-scrape-status';
-      diagnostics.append(status);
-      const details = document.createElement('details');
-      details.className = 'reader-scrape-html';
-      details.style.marginTop = '.75rem';
-      const summary = document.createElement('summary');
-      const pre = document.createElement('pre');
-      pre.style.cssText = 'max-height:60vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem';
-      details.append(summary, pre);
-      diagnostics.append(details);
-      box.prepend(diagnostics);
-    }
-    $('.reader-scrape-status', diagnostics).textContent = R.error ? `${R.scrapeStatus || 'Chapter loading'} — ${R.error}` : (R.scrapeStatus || 'Preparing chapter image request…');
-    const details = $('.reader-scrape-html', diagnostics);
-    details.hidden = !R.scrapeHtml;
-    if (R.scrapeHtml) {
-      $('summary', details).textContent = `HTML scraped was (${R.scrapeHtml.length.toLocaleString()} characters) — expand to inspect`;
-      $('pre', details).textContent = R.scrapeHtml;
-    }
-  }
-
   let emptyLoading = $('.reader-empty-loading', box);
   if (!R.pages.length && R.loading) {
     if (!emptyLoading) {
       emptyLoading = document.createElement('div');
       emptyLoading.className = 'r-placeholder reader-empty-loading';
-      emptyLoading.innerHTML = '<span class="reader-loading-label"></span><span class="reader-loading-animation"></span>';
+      emptyLoading.innerHTML = '<span class="reader-loading-animation"></span>';
       box.append(emptyLoading);
-      $('.reader-loading-animation', emptyLoading) && readerScope?.mount(M3.LoadingIndicator, $('.reader-loading-animation', emptyLoading), { size: 36, center: true });
+      readerScope?.mount(M3.LoadingIndicator, $('.reader-loading-animation', emptyLoading), { size: 36, center: true });
     }
-    $('.reader-loading-label', emptyLoading).textContent = `Loading (1/${Math.max(R.scrapeImageCount || 1, 1)})`;
   } else {
     emptyLoading?.remove();
     if (!R.pages.length && !R.loading) {
@@ -847,38 +824,18 @@ function renderReaderPages() {
     }
   }
 
-  let progress = $('.reader-loading-progress', box);
-  if (R.loading && R.pages.length) {
-    if (!progress) {
-      progress = document.createElement('div');
-      progress.className = 'r-placeholder reader-loading-progress';
-      const label = document.createElement('span');
-      label.className = 'reader-loading-label';
-      const animation = document.createElement('span');
-      animation.className = 'reader-loading-animation';
-      progress.append(label, animation);
-      box.append(progress);
-      readerScope?.mount(M3.LoadingIndicator, animation, { size: 32, center: true });
-    }
-    $('.reader-loading-label', progress).textContent = `Loading (${R.pages.length}/${R.scrapeImageCount || '?'})`;
-  } else progress?.remove();
-
   while (R.renderedPageCount < R.pages.length) {
     const index = R.renderedPageCount++;
     const ph = document.createElement('div');
     ph.className = 'r-placeholder';
     ph.dataset.pageIndex = String(index);
-    ph.textContent = `${index + 1} / ${R.pages.length}`;
+    ph.setAttribute('aria-label', 'Loading page');
     R.pagePlaceholders[index] = ph;
     box.append(ph);
     if (R.pageObserver) R.pageObserver.observe(ph);
     else { R.pageQueue.push(index); drainReaderPageQueue(R); }
   }
-  for (let i = 0; i < R.pagePlaceholders.length; i++) {
-    const ph = R.pagePlaceholders[i];
-    if (ph?.isConnected && !ph.classList.contains('err')) ph.textContent = `${i + 1} / ${R.pages.length}`;
-  }
-  $('#r-count').textContent = R.pages.length ? `${R.pages.length}${R.loading ? '+' : ''} pages` : '';
+
 }
 
 // --------------------------------------------------------------------- boot --
