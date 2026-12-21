@@ -107,6 +107,7 @@ export const mangataro = {
 
   async *iteratePages(chapterUrl, currentChapter = null) {
     const url = absolute(chapterUrl, BASE);
+    currentChapter?.onProgress?.({ status: `Getting images from URL: ${url}` });
     const doc = await Net.getDOM(url, { referer: BASE + '/' });
     const slug = slugFrom(new URL(url).pathname);
     const next = nextChapterLink(doc, url, slug);
@@ -117,7 +118,7 @@ export const mangataro = {
         variants: [{ sourceId: 'mangataro', sourceName: 'MangaTaro', id: next.id, url: next.url }],
       } : null;
     }
-    const html = doc.documentElement?.innerHTML || '';
+    const html = doc.documentElement?.outerHTML || '';
     const readerRoot = doc.querySelector('#chapter-images-container, #readerarea, #reader-area, .reader-area, .reader-content, .reading-content, .chapter-reader, .chapter-pages, .page-container') || doc;
     const candidates = [...readerRoot.querySelectorAll('img, source')].flatMap(img => [
       img.getAttribute('data-original'), img.getAttribute('data-src'), img.getAttribute('data-lazy-src'), img.getAttribute('src'),
@@ -153,6 +154,11 @@ export const mangataro = {
       const pageNumber = value => Number(value.match(/\/(\d+)\.(?:webp|jpe?g|png)/i)?.[1]);
       const an = pageNumber(a), bn = pageNumber(b);
       return Number.isFinite(an) && Number.isFinite(bn) ? an - bn : 0;
+    });
+    currentChapter?.onProgress?.({
+      status: `${urls.length} image URL${urls.length === 1 ? '' : 's'} found`,
+      html,
+      imageCount: urls.length,
     });
     if (!urls.length) throw new Error('MangaTaro did not expose chapter page images.');
 

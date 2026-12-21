@@ -61,8 +61,8 @@ export async function loadSourcePages(chapter, catalog) {
   return loadChapterFromProviders(chapter, catalog);
 }
 
-export function streamSourcePages(chapter, catalog) {
-  return streamChapterFromProviders(chapter, catalog);
+export function streamSourcePages(chapter, catalog, onProgress) {
+  return streamChapterFromProviders(chapter, catalog, onProgress);
 }
 
 export async function searchAll(query, page = 1, catalog = sourceCatalog()) {
