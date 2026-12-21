@@ -10,7 +10,7 @@ Enable GitHub Pages with the repository's Pages workflow. It publishes the stati
 
 ## Sources and networking
 
-Search runs MangaTown and MangaFox/FanFox concurrently and merges results with matching titles, showing how many searchable sources list each manga. Additions can opt into search through the source registry. When a manga is opened, b-manga queries the configured chapter sources concurrently, matches results by title, merges matching chapters, and keeps each provider as a page fallback. Adapters use a common `search → details → pages` contract so providers can be added independently. The source manager caps concurrent provider work to keep large source sets usable.
+Search checks the searchable sources and groups matching titles while preserving each provider's own manga ID. On a manga page, the chapter-source dropdown fetches details from one selected provider and replaces the chapter list with that provider's chapters; it does not merge chapter lists from other sites. Adapters use a common `search → details → pages` contract so providers can be added independently.
 
 Built-in adapters include MangaTown, MangaTaro, MangaFox/FanFox, WeebCentral, and custom Madara sites. AniList and MangaUpdates provide supplemental metadata and cover art. Chapter lists default to newest-to-oldest and can be switched to oldest-to-newest in Settings. FanFox reader pages use `/manga/<slug>/cNNN/page.html`; MangaTown follows chapter page navigation; MangaTaro reads actual `/read/<slug>/chN-id` links and enumerates image filenames rather than assuming chapter IDs are sequential. Page images are loaded through the network layer.
 

@@ -3,7 +3,7 @@
 import { mangatown } from './sources/mangatown.js';
 import { mangataro } from './sources/mangataro.js';
 import { mangafox } from './sources/mangafox.js';
-import { aggregateDetails as mergeProviderDetails, loadChapterFromProviders, streamChapterFromProviders } from './sources/manager.js';
+import { loadChapterFromProviders, streamChapterFromProviders } from './sources/manager.js';
 import { weebcentral } from './sources/weebcentral.js';
 import { makeMadara } from './sources/madara.js';
 import { anilist } from './sources/anilist.js';
@@ -43,22 +43,36 @@ export function sourceCatalog(customSites = []) {
   return sources(customSites).map(source => ({ ...source, adapter: getEngine(source) }));
 }
 
-export async function aggregateSourceDetails(primarySource, mangaId, catalog, titleHint = '') {
+export async function aggregateSourceDetails(primarySource, mangaId, catalog) {
   const source = catalog.find(item => item.id === primarySource.id) || { ...primarySource, adapter: getEngine(primarySource) };
-  return mergeProviderDetails({ primarySource: source, mangaId, sourceCatalog: catalog, titleHint });
+  const detail = await source.adapter.details(mangaId);
+  const chapters = (detail.chapters || []).map(chapter => ({
+    ...chapter,
+    sourceId: source.id,
+    sourceName: source.name,
+    variants: [{ sourceId: source.id, sourceName: source.name, id: chapter.id, url: chapter.url || '' }],
+  }));
+  return {
+    ...detail,
+    source,
+    mangaId,
+    chapters,
+    metadataProviders: [{ sourceId: source.id, sourceName: source.name, title: detail.title || '', cover: detail.cover || null }],
+    coverCandidates: detail.cover ? [detail.cover] : [],
+    providers: [{ sourceId: source.id, sourceName: source.name, mangaId, chapterCount: chapters.length }],
+  };
 }
 
-export async function loadSourcePages(chapter, catalog, preferredSource = 'mangatown') {
-  return loadChapterFromProviders(chapter, catalog, preferredSource);
+export async function loadSourcePages(chapter, catalog) {
+  return loadChapterFromProviders(chapter, catalog);
 }
 
-export function streamSourcePages(chapter, catalog, preferredSource = 'mangatown') {
-  return streamChapterFromProviders(chapter, catalog, preferredSource);
+export function streamSourcePages(chapter, catalog) {
+  return streamChapterFromProviders(chapter, catalog);
 }
 
-export async function searchAll(query, page = 1, catalog = sourceCatalog(), preferredSource = '') {
-  const providers = catalog.filter(source => source.searchable || source.adapter.searchable)
-    .sort((a, b) => Number(b.id === preferredSource) - Number(a.id === preferredSource));
+export async function searchAll(query, page = 1, catalog = sourceCatalog()) {
+  const providers = catalog.filter(source => source.searchable || source.adapter.searchable);
   const settled = await Promise.allSettled(providers.map(async source => ({
     source,
     results: await source.adapter.search(query, page),
