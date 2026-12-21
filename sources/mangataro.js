@@ -173,31 +173,38 @@ export const mangataro = {
     // seed and probe consecutive page URLs through the configured tunnel. Stop
     // only on an upstream 404; surface other failures instead of truncating.
     const seedMatch = pageSeed.match(/^(https?:\/\/[^/]+\/storage\/chapters\/[^/]+\/)(\d+)\.(webp|jpe?g|png)(\?.*)?$/i);
+    let probedCount = 0;
+    let usedProbeFallback = false;
     if (urls.length <= 1 && seedMatch) {
+      usedProbeFallback = true;
       const [, directory, digits, extension, query = ''] = seedMatch;
       const start = Number(digits);
-      const discovered = [];
       for (let pageNumber = start; pageNumber < start + 500; pageNumber++) {
         const candidate = `${directory}${String(pageNumber).padStart(digits.length, '0')}.${extension}${query}`;
+        onProgress?.({ status: `Checking next image URL… ${probedCount} found` });
         try {
-          await Net.loadImage(candidate, url); // also warms the reader image cache
-          discovered.push(candidate);
-          onProgress?.({ status: `Checking chapter image URLs… ${discovered.length} found` });
+          await Net.checkImage(candidate, url);
+          probedCount++;
+          urls.push(candidate);
+          yield { url: candidate, referer: url, sourceId: 'mangataro' };
         } catch (error) {
-          if (/HTTP 404 loading image/i.test(error.message || '')) break;
+          if (/HTTP 404 probing image/i.test(error.message || '')) break;
           throw error;
         }
       }
-      if (discovered.length) urls = discovered;
     }
+    // Preserve page URLs found directly in reader markup, avoiding duplicates
+    // when the fallback probe already streamed its discovered pages.
+    if (!usedProbeFallback) {
+      for (const page of urls) yield { url: page, referer: url, sourceId: 'mangataro' };
+    }
+    const imageCount = usedProbeFallback ? probedCount : urls.length;
     onProgress?.({
-      status: `${urls.length} image URL${urls.length === 1 ? '' : 's'} found`,
+      status: `${imageCount} image URL${imageCount === 1 ? '' : 's'} found`,
       html,
-      imageCount: urls.length,
+      imageCount,
     });
-    if (!urls.length) throw new Error('MangaTaro did not expose chapter page images.');
-
-    for (const page of urls) yield { url: page, referer: url, sourceId: 'mangataro' };
+    if (!imageCount) throw new Error('MangaTaro did not expose chapter page images.');
   },
 
   async pages(chapterUrl) {

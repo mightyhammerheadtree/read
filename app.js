@@ -315,17 +315,18 @@ async function renderDetail(sourceId, mangaId) {
   let historyItem = S.history[historyKey(sourceId, mangaId)];
 
   main.innerHTML = `
-    <div class="row" style="margin-bottom:16px">
-      <span id="back"></span><span id="read-first"></span>${historyItem ? '<span id="continue"></span>' : ''}<span id="meta-btn"></span>
-    </div>
+    <div class="row detail-back-row"><span id="back"></span></div>
     <section class="detail">
-      <img class="cov" alt="">
+      <div class="detail-media">
+        <img class="cov" alt="">
+        <div class="continue-reading-action"><span id="continue"></span></div>
+      </div>
       <div class="detail-copy">
         <h1 id="d-title"></h1>
         <div class="meta-line" id="d-meta1"></div>
         <div class="meta-line" id="d-meta2"></div>
         <div class="desc" id="d-desc"></div>
-        <div class="detail-source-row"><span id="d-source-slot"></span><div class="meta-line" id="d-chapters"></div></div>
+        <div class="detail-source-row"><div class="chapter-source-controls"><span id="d-source-slot"></span><span id="d-order-slot"></span></div><div class="meta-line" id="d-chapters"></div></div>
         <div class="chapterlist" id="chlist"></div>
       </div>
     </section>
@@ -352,10 +353,9 @@ async function renderDetail(sourceId, mangaId) {
   viewScope.onCleanup(() => { detailActionsScope.destroy(); chapterScope.destroy(); });
   const renderDetailActions = () => {
     detailActionsScope.destroy(); detailActionsScope = createScope();
-    detailActionsScope.button($('#back'), { label: '‹', title: 'Back', variant: 'text', onclick: () => history.back() });
-    detailActionsScope.button($('#read-first'), { label: 'Read first chapter', variant: 'filled', disabled: !d.chapters.length, onclick: () => readAt(firstChapterIndex(d.chapters)) });
-    if ($('#continue')) detailActionsScope.button($('#continue'), { label: 'Continue reading', variant: 'outlined', onclick: continueReading });
-    detailActionsScope.button($('#meta-btn'), { label: 'Info', variant: 'text', onclick: toggleMeta });
+    detailActionsScope.button($('#back'), { label: 'Back', title: 'Back', variant: 'outlined', onclick: () => history.back() });
+    detailActionsScope.button($('#continue'), { label: 'Continue reading', variant: 'filled', size: 'm', className: 'continue-reading-button', disabled: !d.chapters.length, onclick: continueReading });
+    detailActionsScope.button($('#d-order-slot'), { label: chapterOrderLabel(), variant: 'outlined', size: 'm', className: 'chapter-order-toggle', title: 'Toggle chapter order', onclick: toggleChapterOrder });
     const sourceOptions = allSourceProviders().filter(source => typeof source.adapter.search === 'function')
       .map(source => ({ value: source.id, text: source.name }));
     detailActionsScope.select($('#d-source-slot'), {
@@ -405,6 +405,7 @@ async function renderDetail(sourceId, mangaId) {
       updateCover(d);
       renderChapterList();
       renderDetailActions();
+      loadMetadata();
     } catch (error) {
       loadingScope.destroy();
       if (request !== sourceRequest) return;
@@ -421,16 +422,22 @@ async function renderDetail(sourceId, mangaId) {
     openReader(d, idx);
   };
 
-  const continueReading = () => {
-    const idx = d.chapters.findIndex(ch => ch.id === historyItem?.chapterId && (ch.sourceId || src.id) === historyItem?.chapterSourceId);
-    readAt(idx < 0 ? firstChapterIndex(d.chapters) : idx);
+  const chapterOrderLabel = () => S.settings.chapterOrder === 'asc' ? 'Oldest first' : 'Newest first';
+  const toggleChapterOrder = () => {
+    S.settings.chapterOrder = S.settings.chapterOrder === 'asc' ? 'desc' : 'asc';
+    saveSettings();
+    d.chapters = sortChapters(d.chapters);
+    renderChapterList();
+    renderDetailActions();
   };
 
-  const toggleMeta = async () => {
+  let metadataRequest = 0;
+  const loadMetadata = async () => {
+    const request = ++metadataRequest;
     const cards = $('#metacards');
-    if (cards.childElementCount) { cards.innerHTML = ''; return; }
-    cards.innerHTML = '<div class="muted">looking up AniList + MangaUpdates…</div>';
-    const meta = await metaLookup(d.title);
+    cards.innerHTML = '<div class="muted">Loading metadata…</div>';
+    const meta = await metaLookup(d.title).catch(() => ({}));
+    if (request !== metadataRequest || S.detail !== d) return;
     cards.innerHTML = '';
     for (const m of [meta.anilist, meta.mangaupdates]) {
       if (!m) continue;
@@ -440,18 +447,18 @@ async function renderDetail(sourceId, mangaId) {
         <div class="mt">${esc(m.provider)}${m.score ? ' · ' + esc(m.score) : ''}${m.year ? ' · ' + esc(m.year) : ''}${m.status ? ' · ' + esc(m.status) : ''}</div>
         <div class="row2">${m.cover ? '<img alt="">' : ''}<div><b>${esc(m.title)}</b><br><span class="muted small">${esc((m.genres || []).join(', '))}</span></div></div>
         <p>${esc((m.description || '').slice(0, 700))}</p>
-        <a class="small" href="${esc(m.url)}" target="_blank" rel="noreferrer">open on ${esc(m.provider)} ↗</a>`;
+        <a class="small" href="${esc(m.url)}" target="_blank" rel="noreferrer">Open on ${esc(m.provider)} ↗</a>`;
       if (m.cover) loadImageInto(el.querySelector('img'), m.cover);
       cards.appendChild(el);
     }
-    if (!cards.childElementCount) cards.innerHTML = '<div class="muted">no metadata found</div>';
+    if (!cards.childElementCount) cards.innerHTML = '<div class="muted">No metadata found.</div>';
   };
   const list = $('#chlist');
   const renderChapterList = () => {
     chapterScope.destroy(); chapterScope = createScope();
     list.replaceChildren();
     const chapterTotal = d.chapterCount || d.chapters.length;
-    $('#d-chapters').textContent = `${chapterTotal} chapters · ${src.name} · ${S.settings.chapterOrder === 'asc' ? 'oldest' : 'newest'} first`;
+    $('#d-chapters').textContent = `${chapterTotal} chapters · ${src.name}`;
     if (!d.chapters.length) {
       list.innerHTML = `<div class="chapter-empty">No chapters found on ${esc(src.name)}. Choose another source above to check it.</div>`;
       return;
@@ -473,6 +480,7 @@ async function renderDetail(sourceId, mangaId) {
   };
   renderDetailActions();
   renderChapterList();
+  loadMetadata();
 }
 
 // ------------------------------------------------------- chapter downloads ---
@@ -639,12 +647,13 @@ function renderReaderControls(d, R) {
     options: [{ value: 'width', text: 'Fit width' }, { value: 'height', text: 'Fit height' }, { value: 'original', text: 'Original size' }],
     onchange: value => { R.fit = value; $('#reader').dataset.fit = value; S.settings.fit = value; saveSettings(); },
   });
-  readerScope.button($('#r-close'), { label: '×', title: 'Close reader', variant: 'text', square: true, onclick: closeReader });
+  readerScope.button($('#r-close'), { label: 'Back', title: 'Back to manga details', variant: 'filled', className: 'reader-chapter-button', onclick: closeReader });
   readerScope.button($('#r-prev'), { label: 'Previous', title: 'Previous chapter', variant: 'filled', className: 'reader-chapter-button', onclick: () => navigateReaderChapter('prev') });
   readerScope.button($('#r-next'), { label: 'Next', title: 'Next chapter', variant: 'filled', className: 'reader-chapter-button', onclick: () => navigateReaderChapter('next') });
 }
 
 function openReader(d, chapterIndex) {
+  S.reader?.pageObserver?.disconnect();
   const chapter = d.chapters[chapterIndex];
   const saved = S.history[historyKey(d.source.id, d.mangaId || d.id)];
   const sameChapter = saved?.chapterId === chapter.id && saved.chapterSourceId === (chapter.sourceId || d.source.id);
@@ -653,6 +662,8 @@ function openReader(d, chapterIndex) {
     fit: S.settings.fit,
     pages: [], page: 0, loading: true, loadPromise: null,
     scrapeStatus: '', scrapeHtml: '', scrapeImageCount: null,
+    renderedPageCount: 0, pagePlaceholders: [], pageQueue: [], pageLoadsActive: 0,
+    pageObserver: null, renderInitialized: false,
   };
   saveHistory(d, chapter, R.page, sameChapter ? saved.pageCount || 0 : 0);
   S.reader = R;
@@ -675,6 +686,7 @@ function openReader(d, chapterIndex) {
 }
 
 function closeReader() {
+  S.reader?.pageObserver?.disconnect();
   readerScope?.destroy(); readerScope = null;
   $('#reader').hidden = true;
   $('#r-pages').innerHTML = '';
@@ -727,10 +739,7 @@ async function loadReaderPages() {
     })) {
       if (S.reader !== R) return;
       R.pages.push(page);
-      // MangaTaro exposes every page URL in one chapter container. Rebuilding
-      // the whole reader per yielded URL detached in-flight image placeholders
-      // and spawned duplicate workers; render its complete page list once.
-      if (R.d.source.id !== 'mangataro') renderReaderPages();
+      renderReaderPages();
     }
     if (!R.pages.length) throw new Error('the source returned no page images');
   } catch (e) {
@@ -741,9 +750,44 @@ async function loadReaderPages() {
   if (remainingLoadingMs > 0) await new Promise(resolve => setTimeout(resolve, remainingLoadingMs));
   if (S.reader !== R) return;
   R.loading = false;
-  if (S.reader === R) {
-    saveHistory(R.d, R.d.chapters[R.idx], R.page, R.pages.length);
-    renderReaderPages();
+  saveHistory(R.d, R.d.chapters[R.idx], R.page, R.pages.length);
+  renderReaderPages();
+}
+
+function drainReaderPageQueue(R) {
+  while (S.reader === R && R.pageLoadsActive < 4 && R.pageQueue.length) {
+    const index = R.pageQueue.shift();
+    const ph = R.pagePlaceholders[index];
+    const page = R.pages[index];
+    if (!ph?.isConnected || !page) continue;
+    R.pageLoadsActive++;
+    (async () => {
+      try {
+        let blobUrl;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try { blobUrl = await Net.loadImage(page.url, page.referer); break; }
+          catch (error) {
+            if (attempt) throw error;
+            await new Promise(resolve => setTimeout(resolve, 600));
+          }
+        }
+        if (!blobUrl) throw new Error(`Image request failed: ${page.url}`);
+        if (S.reader !== R || !ph.isConnected) return;
+        const img = document.createElement('img');
+        img.src = blobUrl;
+        img.alt = String(index + 1);
+        img.loading = 'lazy';
+        ph.replaceWith(img);
+      } catch (error) {
+        if (S.reader === R && ph.isConnected) {
+          ph.classList.add('err');
+          ph.innerHTML = `page ${index + 1} failed — ${esc(error.message || 'network error')}<br><a href="${esc(page.url)}" target="_blank" rel="noreferrer">Test exact image URL</a>`;
+        }
+      } finally {
+        R.pageLoadsActive--;
+        drainReaderPageQueue(R);
+      }
+    })();
   }
 }
 
@@ -751,84 +795,101 @@ function renderReaderPages() {
   const R = S.reader;
   if (!R) return;
   const box = $('#r-pages');
-  box.innerHTML = '';
-  if (R.scrapeStatus || R.scrapeHtml) {
-    const diagnostics = document.createElement('section');
-    diagnostics.className = 'reader-scrape-diagnostics';
-    diagnostics.style.cssText = 'width:min(96%,70rem);padding:1rem;margin:.5rem auto;background:var(--m3c-surface-container, #222);border-radius:12px;white-space:pre-wrap;overflow-wrap:anywhere';
-    const status = document.createElement('div');
-    status.textContent = R.scrapeStatus || 'Preparing chapter image request…';
-    diagnostics.append(status);
-    if (R.scrapeHtml) {
+  if (!R.renderInitialized) {
+    box.innerHTML = '';
+    R.renderInitialized = true;
+    if (typeof IntersectionObserver !== 'undefined') {
+      R.pageObserver = new IntersectionObserver(entries => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const index = Number(entry.target.dataset.pageIndex);
+          R.pageObserver.unobserve(entry.target);
+          R.pageQueue.push(index);
+        }
+        drainReaderPageQueue(R);
+      }, { root: $('#reader-body'), rootMargin: '900px 0px' });
+    }
+  }
+
+  let diagnostics = $('.reader-scrape-diagnostics', box);
+  if (R.scrapeStatus || R.scrapeHtml || R.error) {
+    if (!diagnostics) {
+      diagnostics = document.createElement('section');
+      diagnostics.className = 'reader-scrape-diagnostics';
+      diagnostics.style.cssText = 'width:min(96%,70rem);padding:1rem;margin:.5rem auto;background:var(--m3c-surface-container, #222);border-radius:12px;white-space:pre-wrap;overflow-wrap:anywhere';
+      const status = document.createElement('div');
+      status.className = 'reader-scrape-status';
+      diagnostics.append(status);
       const details = document.createElement('details');
+      details.className = 'reader-scrape-html';
       details.style.marginTop = '.75rem';
       const summary = document.createElement('summary');
-      summary.textContent = `HTML scraped was (${R.scrapeHtml.length.toLocaleString()} characters) — expand to inspect`;
       const pre = document.createElement('pre');
       pre.style.cssText = 'max-height:60vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem';
-      pre.textContent = R.scrapeHtml;
       details.append(summary, pre);
       diagnostics.append(details);
+      box.prepend(diagnostics);
     }
-    box.append(diagnostics);
-  }
-  if (!R.pages.length) {
-    box.innerHTML = `<div class="r-placeholder ${R.error ? 'err' : ''}">${R.loading ? '<span class="reader-loading-label"></span><span class="reader-loading-animation"></span>' : esc(R.error || 'no pages found')}</div>`;
-    if (R.loading) {
-      const label = $('.reader-loading-label', box);
-      label.textContent = `Loading (${R.pages.length + 1}/${Math.max(R.pages.length + 1, 1)})`;
-      readerScope?.mount(M3.LoadingIndicator, $('.reader-loading-animation', box), { size: 36, center: true });
+    $('.reader-scrape-status', diagnostics).textContent = R.error ? `${R.scrapeStatus || 'Chapter loading'} — ${R.error}` : (R.scrapeStatus || 'Preparing chapter image request…');
+    const details = $('.reader-scrape-html', diagnostics);
+    details.hidden = !R.scrapeHtml;
+    if (R.scrapeHtml) {
+      $('summary', details).textContent = `HTML scraped was (${R.scrapeHtml.length.toLocaleString()} characters) — expand to inspect`;
+      $('pre', details).textContent = R.scrapeHtml;
     }
-    $('#r-count').textContent = '';
-    return;
   }
-  if (R.loading) {
-    const progress = document.createElement('div');
-    progress.className = 'r-placeholder reader-loading-progress';
-    progress.textContent = `Loading (${R.pages.length}/${R.pages.length})`;
-    const animation = document.createElement('span');
-    animation.className = 'reader-loading-animation';
-    progress.append(animation);
-    box.append(progress);
-    readerScope?.mount(M3.LoadingIndicator, animation, { size: 32, center: true });
+
+  let emptyLoading = $('.reader-empty-loading', box);
+  if (!R.pages.length && R.loading) {
+    if (!emptyLoading) {
+      emptyLoading = document.createElement('div');
+      emptyLoading.className = 'r-placeholder reader-empty-loading';
+      emptyLoading.innerHTML = '<span class="reader-loading-label"></span><span class="reader-loading-animation"></span>';
+      box.append(emptyLoading);
+      $('.reader-loading-animation', emptyLoading) && readerScope?.mount(M3.LoadingIndicator, $('.reader-loading-animation', emptyLoading), { size: 36, center: true });
+    }
+    $('.reader-loading-label', emptyLoading).textContent = `Loading (1/${Math.max(R.scrapeImageCount || 1, 1)})`;
+  } else {
+    emptyLoading?.remove();
+    if (!R.pages.length && !R.loading) {
+      let error = $('.reader-empty-error', box);
+      if (!error) { error = document.createElement('div'); error.className = `r-placeholder reader-empty-error ${R.error ? 'err' : ''}`; box.append(error); }
+      error.textContent = R.error || 'no pages found';
+    }
   }
-  const placeholders = R.pages.map((p, i) => {
+
+  let progress = $('.reader-loading-progress', box);
+  if (R.loading && R.pages.length) {
+    if (!progress) {
+      progress = document.createElement('div');
+      progress.className = 'r-placeholder reader-loading-progress';
+      const label = document.createElement('span');
+      label.className = 'reader-loading-label';
+      const animation = document.createElement('span');
+      animation.className = 'reader-loading-animation';
+      progress.append(label, animation);
+      box.append(progress);
+      readerScope?.mount(M3.LoadingIndicator, animation, { size: 32, center: true });
+    }
+    $('.reader-loading-label', progress).textContent = `Loading (${R.pages.length}/${R.scrapeImageCount || '?'})`;
+  } else progress?.remove();
+
+  while (R.renderedPageCount < R.pages.length) {
+    const index = R.renderedPageCount++;
     const ph = document.createElement('div');
     ph.className = 'r-placeholder';
-    ph.textContent = (i + 1) + ' / ' + R.pages.length;
-    box.appendChild(ph);
-    return ph;
-  });
-  $('#r-count').textContent = R.pages.length + ' pages';
-  let cursor = 0;
-  const workers = Array.from({ length: Math.min(4, R.pages.length) }, async () => {
-    while (cursor < R.pages.length && S.reader === R) {
-      const i = cursor++;
-      const p = R.pages[i], ph = placeholders[i];
-      if (!p || !ph) continue;
-      try {
-        let blobUrl;
-        for (let attempt = 0; attempt < 2; attempt++) {
-          try { blobUrl = await Net.loadImage(p.url, p.referer); break; }
-          catch (error) {
-            if (attempt) throw error;
-            await new Promise(resolve => setTimeout(resolve, 600));
-          }
-        }
-        if (!blobUrl) throw new Error(`Image request failed: ${p.url}`);
-        if (S.reader !== R) return;
-        const img = document.createElement('img');
-        img.src = blobUrl; img.alt = String(i + 1); img.loading = 'lazy';
-        ph.replaceWith(img);
-      } catch (error) {
-        if (S.reader === R && ph.isConnected) {
-          ph.classList.add('err');
-          ph.innerHTML = `page ${i + 1} failed — ${esc(error.message || 'network error')}<br><a href="${esc(p.url)}" target="_blank" rel="noreferrer">Test exact image URL</a>`;
-        }
-      }
-    }
-  });
-  Promise.all(workers);
+    ph.dataset.pageIndex = String(index);
+    ph.textContent = `${index + 1} / ${R.pages.length}`;
+    R.pagePlaceholders[index] = ph;
+    box.append(ph);
+    if (R.pageObserver) R.pageObserver.observe(ph);
+    else { R.pageQueue.push(index); drainReaderPageQueue(R); }
+  }
+  for (let i = 0; i < R.pagePlaceholders.length; i++) {
+    const ph = R.pagePlaceholders[i];
+    if (ph?.isConnected && !ph.classList.contains('err')) ph.textContent = `${i + 1} / ${R.pages.length}`;
+  }
+  $('#r-count').textContent = R.pages.length ? `${R.pages.length}${R.loading ? '+' : ''} pages` : '';
 }
 
 // --------------------------------------------------------------------- boot --
