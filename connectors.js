@@ -6,14 +6,10 @@ import { mangafox } from './sources/mangafox.js';
 import { loadChapterFromProviders, streamChapterFromProviders } from './sources/manager.js';
 import { makeMadara } from './sources/madara.js';
 import { anilist } from './sources/anilist.js';
-import { mangaupdates } from './sources/mangaupdates.js';
 
 export async function metaLookup(title) {
-  const [a, mu] = await Promise.all([
-    anilist(title).catch(() => null),
-    mangaupdates(title).catch(() => null),
-  ]);
-  return { anilist: a, mangaupdates: mu };
+  const a = await anilist(title).catch(() => null);
+  return { anilist: a, mangaupdates: null };
 }
 
 export const BUILTIN_SOURCES = [

@@ -24,6 +24,14 @@ const DEFAULTS = {
   chapterOrder: 'desc', // desc = newest to oldest
 };
 
+const LAST_MANGA_TITLE_KEY = 'b-manga-last-manga-title';
+const DEFAULT_PAGE_TITLE = 'b-manga — manga search & reading';
+function setPageTitle(title, chapter = '') {
+  const mangaTitle = String(title || '').trim();
+  if (!mangaTitle) return;
+  try { localStorage.setItem(LAST_MANGA_TITLE_KEY, mangaTitle); } catch {}
+  document.title = chapter ? `${mangaTitle} - ${chapter}` : mangaTitle;
+}
 const S = {
   settings: JSON.parse(JSON.stringify(DEFAULTS)),
   history: {},
@@ -126,6 +134,8 @@ function setSettingsOpen(open) {
 function route() {
   const [name, a, b] = (location.hash.replace(/^#\/?/, '') || 'search').split('/');
   const isDetail = name === 'manga';
+  try { document.title = localStorage.getItem(LAST_MANGA_TITLE_KEY) || DEFAULT_PAGE_TITLE; }
+  catch { document.title = DEFAULT_PAGE_TITLE; }
   setSettingsOpen(name === 'settings');
   if (!isDetail) { S.selectedTitle = ''; S.selectedSourceItems = null; }
   viewScope.destroy(); viewScope = createScope();
@@ -233,6 +243,7 @@ function renderSearchResults() {
       html: `<div class="bm-result-poster"><div class="bm-poster-image"><img class="cov" alt="" loading="lazy"><span class="source-count" data-level="${sourceLevel(r.sourceIds.length, searchableSourceCount())}" style="--source-hue:${sourceHue(r.sourceIds.length, searchableSourceCount())}" title="Found on ${esc(r.sourceNames.join(', '))}" aria-label="Found on ${r.sourceIds.length} sources">${r.sourceIds.length}</span></div><div class="bm-result-title">${esc(r.title)}</div></div>`,
       onclick: () => {
         S.selectedTitle = r.title;
+        setPageTitle(r.title);
         S.selectedSourceItems = r.sourceItems || {};
         location.hash = '#/manga/' + encodeURIComponent(r.sourceId) + '/' + encodeURIComponent(r.id);
       },
@@ -291,6 +302,7 @@ async function renderDetail(sourceId, mangaId) {
   try {
     d = await aggregateSourceDetails(src, mangaId, allSourceProviders(), S.selectedTitle);
     S.selectedTitle = d.title || S.selectedTitle;
+    setPageTitle(S.selectedTitle);
   } catch (e) {
     main.innerHTML = `<div class="empty">No provider could load this manga: ${esc(e.message)}</div>`;
     return;
@@ -362,7 +374,8 @@ async function renderDetail(sourceId, mangaId) {
     const loadingStartedAt = Date.now();
     const total = Math.max(1, Number(d.chapterCount) || d.chapters.length || 1);
     list.innerHTML = `<div class="chapter-empty source-loading"><span class="source-loading-label">Loading (0/${total})</span><span class="source-loading-animation"></span></div>`;
-    M3.mount(M3.LoadingIndicator, $('.source-loading-animation', list), { size: 36, center: true });
+    const loadingScope = createScope();
+    loadingScope.mount(M3.LoadingIndicator, $('.source-loading-animation', list), { size: 36, center: true });
     try {
       let mangaId = S.selectedSourceItems?.[source.id]?.id;
       if (!mangaId) {
@@ -379,6 +392,7 @@ async function renderDetail(sourceId, mangaId) {
       const next = await aggregateSourceDetails(source, mangaId, allSourceProviders());
       const minimumVisibleMs = 250 - (Date.now() - loadingStartedAt);
       if (minimumVisibleMs > 0) await new Promise(resolve => setTimeout(resolve, minimumVisibleMs));
+      loadingScope.destroy();
       if (request !== sourceRequest || S.detail !== d) return;
       next.chapters = sortChapters(next.chapters);
       next.source = source; next.mangaId = mangaId;
@@ -392,6 +406,7 @@ async function renderDetail(sourceId, mangaId) {
       renderChapterList();
       renderDetailActions();
     } catch (error) {
+      loadingScope.destroy();
       if (request !== sourceRequest) return;
       list.innerHTML = `<div class="chapter-empty">Could not load chapters from ${esc(source.name)}: ${esc(error.message)}</div>`;
       renderDetailActions();
@@ -645,6 +660,8 @@ function openReader(d, chapterIndex) {
   reader.dataset.fit = R.fit;
 
   const ch = d.chapters[R.idx];
+  const chapterTitle = Number.isFinite(ch.number) ? String(ch.number) : String(ch.label || '').replace(/^chapter\s*/i, '');
+  setPageTitle(d.title, chapterTitle);
   $('#r-title').textContent = d.title + ' — ' + ch.label;
   renderReaderControls(d, R);
 
@@ -730,7 +747,7 @@ function renderReaderPages() {
     if (R.loading) {
       const label = $('.reader-loading-label', box);
       label.textContent = `Loading (${R.pages.length + 1}/${Math.max(R.pages.length + 1, 1)})`;
-      M3.mount(M3.LoadingIndicator, $('.reader-loading-animation', box), { size: 36, center: true });
+      readerScope?.mount(M3.LoadingIndicator, $('.reader-loading-animation', box), { size: 36, center: true });
     }
     $('#r-count').textContent = '';
     return;
@@ -743,7 +760,7 @@ function renderReaderPages() {
     animation.className = 'reader-loading-animation';
     progress.append(animation);
     box.append(progress);
-    M3.mount(M3.LoadingIndicator, animation, { size: 32, center: true });
+    readerScope?.mount(M3.LoadingIndicator, animation, { size: 32, center: true });
   }
   const placeholders = R.pages.map((p, i) => {
     const ph = document.createElement('div');
