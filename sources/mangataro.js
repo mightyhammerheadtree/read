@@ -137,6 +137,8 @@ export const mangataro = {
     // as og:image contains a single preview image, not the chapter page list.
     // Only reader elements (or actual serialized page filenames below) count.
     let urls = [...new Set(candidates.map(value => absolute(value.replace(/\\\//g, '/'), url)).filter(value => /\/storage\/chapters\/[^/]+\/[^/]+\.(?:webp|jpe?g|png)(?:\?|$)/i.test(value)))];
+    const ogImage = doc.querySelector('meta[property="og:image"]')?.getAttribute('content') || '';
+    const pageSeed = urls[0] || absolute(ogImage, url);
     // If the reader exposes images directly, prefer one storage directory
     // rather than mixing thumbnails from unrelated chapters.
     const selectPageDirectory = values => {
@@ -165,6 +167,29 @@ export const mangataro = {
       const an = pageNumber(a), bn = pageNumber(b);
       return Number.isFinite(an) && Number.isFinite(bn) ? an - bn : 0;
     });
+    // The static HTML can contain only a loading shell while MangaTaro's
+    // browser script later creates the page elements. When no full list is
+    // available, use the actual first-page URL (or chapter preview URL) as the
+    // seed and probe consecutive page URLs through the configured tunnel. Stop
+    // only on an upstream 404; surface other failures instead of truncating.
+    const seedMatch = pageSeed.match(/^(https?:\/\/[^/]+\/storage\/chapters\/[^/]+\/)(\d+)\.(webp|jpe?g|png)(\?.*)?$/i);
+    if (urls.length <= 1 && seedMatch) {
+      const [, directory, digits, extension, query = ''] = seedMatch;
+      const start = Number(digits);
+      const discovered = [];
+      for (let pageNumber = start; pageNumber < start + 500; pageNumber++) {
+        const candidate = `${directory}${String(pageNumber).padStart(digits.length, '0')}.${extension}${query}`;
+        try {
+          await Net.loadImage(candidate, url); // also warms the reader image cache
+          discovered.push(candidate);
+          onProgress?.({ status: `Checking chapter image URLs… ${discovered.length} found` });
+        } catch (error) {
+          if (/HTTP 404 loading image/i.test(error.message || '')) break;
+          throw error;
+        }
+      }
+      if (discovered.length) urls = discovered;
+    }
     onProgress?.({
       status: `${urls.length} image URL${urls.length === 1 ? '' : 's'} found`,
       html,
