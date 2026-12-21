@@ -120,6 +120,8 @@ img { display:block; max-width:100%; }
 .chapter-source { max-width:16rem; overflow:hidden; color:var(--m3c-primary); text-overflow:ellipsis; white-space:nowrap; }
 .chapter .btns { white-space:nowrap; }
 .chapter-empty { padding:1rem; color:var(--m3c-on-surface-variant); }
+.source-loading { display:flex; align-items:center; gap:.75rem; min-height:4rem; }
+.source-loading-animation { display:inline-flex; align-items:center; }
 .set-block { max-width:46rem; margin:1rem auto; }
 .set-block .m3-container { width:100%; margin-block:.35rem; }
 .set-block .row .m3-container { width:auto; margin:0; }

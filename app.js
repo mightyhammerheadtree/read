@@ -359,7 +359,10 @@ async function renderDetail(sourceId, mangaId) {
     if (source.id === d.source.id) { renderChapterList(); renderDetailActions(); return; }
     const request = ++sourceRequest;
     const list = $('#chlist');
-    list.innerHTML = '<div class="chapter-empty">Loading chapters from ' + esc(source.name) + '…</div>';
+    const loadingStartedAt = Date.now();
+    const total = Math.max(1, Number(d.chapterCount) || d.chapters.length || 1);
+    list.innerHTML = `<div class="chapter-empty source-loading"><span class="source-loading-label">Loading (0/${total})</span><span class="source-loading-animation"></span></div>`;
+    M3.mount(M3.LoadingIndicator, $('.source-loading-animation', list), { size: 36, center: true });
     try {
       let mangaId = S.selectedSourceItems?.[source.id]?.id;
       if (!mangaId) {
@@ -374,6 +377,8 @@ async function renderDetail(sourceId, mangaId) {
         mangaId = matches[0].id;
       }
       const next = await aggregateSourceDetails(source, mangaId, allSourceProviders());
+      const minimumVisibleMs = 250 - (Date.now() - loadingStartedAt);
+      if (minimumVisibleMs > 0) await new Promise(resolve => setTimeout(resolve, minimumVisibleMs));
       if (request !== sourceRequest || S.detail !== d) return;
       next.chapters = sortChapters(next.chapters);
       next.source = source; next.mangaId = mangaId;
@@ -430,7 +435,8 @@ async function renderDetail(sourceId, mangaId) {
   const renderChapterList = () => {
     chapterScope.destroy(); chapterScope = createScope();
     list.replaceChildren();
-    $('#d-chapters').textContent = `${d.chapters.length} chapters · ${src.name} · ${S.settings.chapterOrder === 'asc' ? 'oldest' : 'newest'} first`;
+    const chapterTotal = d.chapterCount || d.chapters.length;
+    $('#d-chapters').textContent = `${chapterTotal} chapters · ${src.name} · ${S.settings.chapterOrder === 'asc' ? 'oldest' : 'newest'} first`;
     if (!d.chapters.length) {
       list.innerHTML = `<div class="chapter-empty">No chapters found on ${esc(src.name)}. Choose another source above to check it.</div>`;
       return;

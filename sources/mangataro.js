@@ -53,8 +53,9 @@ export const mangataro = {
           const slug = read?.[1] || detail?.[1] || (root && !reserved.test(root[1]) && card.querySelector('img') ? root[1] : '');
           if (!slug || seen.has(slug)) continue;
           const title = textOf(card.querySelector('h2,h3,h4,.title,[title]')) || textOf(a) || card.querySelector('img')?.alt || slug.replace(/-/g, ' ');
-          const alternateTitles = [...card.querySelectorAll('.subtitle, .sub-title, .alt-title, .alternative-title, [class*="alternative"], [class*="subtitle"], p, small')]
-            .map(textOf).filter(Boolean).flatMap(value => value.split(/\s*[,，|/]\s*/).map(name => name.trim()).filter(Boolean));
+          const alternateTitles = [...card.querySelectorAll('.subtitle, .sub-title, .alt-title, .alternative-title, [class*="alternative"], [class*="subtitle"], span, p, small, div')]
+            .map(textOf).filter(value => value && value.length <= 140 && value.trim() !== title.trim())
+            .flatMap(value => value.split(/\s*[,，|/]\s*/).map(name => name.trim()).filter(name => name && name.length <= 100));
           const links = [...card.querySelectorAll('a[href]')].map(link => absolute(link.getAttribute('href'), url)).filter(Boolean);
           const detailLink = links.find(link => /\/(?:manga|series|title|comic)\//.test(link));
           seen.add(slug);
@@ -76,13 +77,16 @@ export const mangataro = {
     const title = textOf(doc.querySelector('h1')) || doc.querySelector('meta[property="og:title"]')?.content || slug.replace(/-/g, ' ');
     const image = doc.querySelector('meta[property="og:image"]')?.content || firstImgUrl(doc.querySelector('main, article, .manga-detail'));
     const description = doc.querySelector('meta[name="description"]')?.content || textOf(doc.querySelector('.description, .summary, [itemprop="description"]'));
+    const pageText = textOf(doc.body || doc.documentElement);
+    const chapterCount = Number(pageText.match(/\bread\s*\(\s*(\d+)\s*\)/i)?.[1]) ||
+      Number(pageText.match(/\b(\d+)\s+chapters?\b/i)?.[1]) || 0;
     let first = firstChapterLink(doc, mangaUrl, slug);
     if (readerMatch) {
       const currentUrl = requestedUrl;
       first = { id: currentUrl, url: currentUrl, number: chapterNumber(currentUrl), label: Number.isFinite(chapterNumber(currentUrl)) ? `Chapter ${chapterNumber(currentUrl)}` : 'Chapter', date: '' };
     }
     return {
-      title, cover: absolute(image || '', mangaUrl) || null, description,
+      title, cover: absolute(image || '', mangaUrl) || null, description, chapterCount,
       status: '', year: '', authors: [], genres: [], chapters: first ? [first] : [],
     };
   },
