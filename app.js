@@ -4,7 +4,7 @@
 // All source requests use the configured Pulsar/WISP tunnel strategy.
 
 import Net from './net.js';
-import { sources, sourceCatalog, aggregateSourceDetails, loadSourcePages, streamSourcePages, searchAll, metaLookup } from './connectors.js';
+import { sources, sourceCatalog, aggregateSourceDetails, loadSourcePages, streamSourcePages, searchAll, search as searchSource, metaLookup } from './connectors.js';
 import { makeZip, saveBlob } from './zip.js';
 import { createScope, showSnackbar } from './m3-ui.js';
 
@@ -21,7 +21,6 @@ const DEFAULTS = {
   customSites: [],   // {id, name, base}
   fit: 'width', mode: 'strip', dir: 'ltr',
   chapterOrder: 'desc', // desc = newest to oldest
-  preferredSource: 'mangatown',
 };
 
 const S = {
@@ -30,6 +29,7 @@ const S = {
   detail: null,
   reader: null,
   selectedTitle: '',
+  selectedSourceItems: null,
   search: { query: '', page: 1, results: [], loading: false },
 };
 
@@ -44,12 +44,12 @@ let pageNavScope = null;
 function loadSettings() {
   try { Object.assign(S.settings, JSON.parse(localStorage.getItem('amalgam') || '{}')); } catch (_) {}
   const stored = S.settings;
+  delete stored.preferredSource;
   S.settings = Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), stored);
   if (S.settings.backend === 'server' || S.settings.backend === 'direct') S.settings.backend = 'auto';
   if (!['asc', 'desc'].includes(S.settings.chapterOrder)) S.settings.chapterOrder = 'desc';
   if (!Array.isArray(S.settings.customSites)) S.settings.customSites = [];
-  const pageSources = sources(S.settings.customSites);
-  if (!pageSources.some(source => source.id === S.settings.preferredSource)) S.settings.preferredSource = 'mangatown';
+  try { localStorage.setItem('amalgam', JSON.stringify(S.settings)); } catch {}
 }
 function saveSettings() { localStorage.setItem('amalgam', JSON.stringify(S.settings)); }
 const historyKey = (sourceId, mangaId) => `${sourceId}:${mangaId}`;
@@ -95,8 +95,8 @@ function sourceLevel(count, total) {
 function sourceHue(count, total) {
   return total > 1 ? Math.round(120 * (count - 1) / (total - 1)) : 0;
 }
-function pagesForChapter(chapter) { return loadSourcePages(chapter, allSourceProviders(), S.settings.preferredSource); }
-function streamPagesForChapter(chapter) { return streamSourcePages(chapter, allSourceProviders(), S.settings.preferredSource); }
+function pagesForChapter(chapter) { return loadSourcePages(chapter, allSourceProviders()); }
+function streamPagesForChapter(chapter) { return streamSourcePages(chapter, allSourceProviders()); }
 
 async function loadImageInto(img, urls) {
   for (const url of [...new Set((Array.isArray(urls) ? urls : [urls]).filter(Boolean))]) {
@@ -126,7 +126,7 @@ function route() {
   const [name, a, b] = (location.hash.replace(/^#\/?/, '') || 'search').split('/');
   const isDetail = name === 'manga';
   setSettingsOpen(name === 'settings');
-  if (!isDetail) S.selectedTitle = '';
+  if (!isDetail) { S.selectedTitle = ''; S.selectedSourceItems = null; }
   viewScope.destroy(); viewScope = createScope();
   searchCardScope?.destroy(); searchCardScope = null;
   searchPagerScope?.destroy(); searchPagerScope = null;
@@ -188,7 +188,7 @@ async function doSearch() {
   S.search.loading = true;
   renderSearchResults();
   try {
-    const results = await searchAll(S.search.query, S.search.page, allSourceProviders(), S.settings.preferredSource);
+    const results = await searchAll(S.search.query, S.search.page, allSourceProviders());
     const titleKey = title => String(title || '').normalize('NFKC').toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
     for (const result of results) {
       const duplicate = S.search.results.find(item => item.sourceId === result.sourceId && item.id === result.id);
@@ -232,15 +232,9 @@ function renderSearchResults() {
       variant: 'elevated', className: 'bm-m3-result-card', ariaLabel: `${r.title} — open details`,
       html: `<div class="bm-result-poster"><div class="bm-poster-image"><img class="cov" alt="" loading="lazy"><span class="source-count" data-level="${sourceLevel(r.sourceIds.length, searchableSourceCount())}" style="--source-hue:${sourceHue(r.sourceIds.length, searchableSourceCount())}" title="Found on ${esc(r.sourceNames.join(', '))}" aria-label="Found on ${r.sourceIds.length} sources">${r.sourceIds.length}</span></div><div class="bm-result-title">${esc(r.title)}</div></div>`,
       onclick: () => {
-        const selected = r.sourceItems?.[S.settings.preferredSource];
-        if (!selected && S.settings.preferredSource !== r.sourceId && sourceById(S.settings.preferredSource)?.searchable) {
-          toast(`No ${sourceById(S.settings.preferredSource).name} result for ${r.title}; choose a source where it was found.`, 'err');
-          return;
-        }
-        const sourceId = selected ? S.settings.preferredSource : r.sourceId;
-        const mangaId = selected?.id || r.id;
-        S.selectedTitle = selected?.title || r.title;
-        location.hash = '#/manga/' + encodeURIComponent(sourceId) + '/' + encodeURIComponent(mangaId);
+        S.selectedTitle = r.title;
+        S.selectedSourceItems = r.sourceItems || {};
+        location.hash = '#/manga/' + encodeURIComponent(r.sourceId) + '/' + encodeURIComponent(r.id);
       },
     });
     const img = host.querySelector('img.cov');
@@ -289,7 +283,7 @@ function firstChapterIndex(chapters) {
 
 async function renderDetail(sourceId, mangaId) {
   const main = $('#main');
-  const src = sourceById(sourceId);
+  let src = sourceById(sourceId);
   if (!src) { location.hash = '#/search'; return; }
   main.innerHTML = `<div class="empty">loading…</div>`;
 
@@ -306,23 +300,23 @@ async function renderDetail(sourceId, mangaId) {
   d.mangaId = mangaId;
   d.chapters = sortChapters(d.chapters);
   S.detail = d;
-  const historyItem = S.history[historyKey(sourceId, mangaId)];
+  let historyItem = S.history[historyKey(sourceId, mangaId)];
 
   main.innerHTML = `
     <div class="row" style="margin-bottom:16px">
       <span id="back"></span><span id="read-first"></span>${historyItem ? '<span id="continue"></span>' : ''}<span id="meta-btn"></span>
     </div>
-    <div class="detail">
+    <section class="detail">
       <img class="cov" alt="">
-      <div>
+      <div class="detail-copy">
         <h1 id="d-title"></h1>
         <div class="meta-line" id="d-meta1"></div>
         <div class="meta-line" id="d-meta2"></div>
         <div class="desc" id="d-desc"></div>
-        <div class="meta-line" id="d-chapters"></div>
+        <div class="detail-source-row"><span id="d-source-slot"></span><div class="meta-line" id="d-chapters"></div></div>
         <div class="chapterlist" id="chlist"></div>
       </div>
-    </div>
+    </section>
     <h2>Metadata</h2>
     <div class="metacards" id="metacards"></div>`;
 
@@ -331,22 +325,68 @@ async function renderDetail(sourceId, mangaId) {
   $('#d-meta1').textContent = [d.status, d.year].filter(Boolean).join(' · ');
   $('#d-meta2').textContent = [d.authors && d.authors.join(', '), d.genres && d.genres.join(', ')].filter(Boolean).join(' · ');
   $('#d-desc').textContent = (d.description || '').slice(0, 1200);
-  loadImageInto(detailImage, [...(d.metadataProviders || []).map(provider => provider.cover), d.cover]).then(async loaded => {
-    if (loaded || S.detail !== d) return;
-    const fallback = (await metaLookup(d.title).catch(() => null))?.anilist?.cover;
-    if (fallback && S.detail === d) await loadImageInto(detailImage, fallback);
-  });
-  $('#d-chapters').textContent = d.chapters.length + ` chapters — ${S.settings.chapterOrder === 'asc' ? 'oldest' : 'newest'} first`;
-  if (!d.chapters.length) $('#chlist').innerHTML = `<div class="chapter-empty">No chapters were returned by ${esc(src.name)}. Try the MangaTown source, or check the selected relay in Settings.</div>`;
+  let coverRequest = 0;
+  const updateCover = async detail => {
+    const request = ++coverRequest;
+    const loaded = await loadImageInto(detailImage, [...(detail.metadataProviders || []).map(provider => provider.cover), detail.cover]);
+    if (loaded || request !== coverRequest) return;
+    const fallback = (await metaLookup(detail.title).catch(() => null))?.anilist?.cover;
+    if (fallback && request === coverRequest && S.detail === detail) await loadImageInto(detailImage, fallback);
+  };
+  updateCover(d);
 
   let detailActionsScope = createScope();
-  viewScope.onCleanup(() => detailActionsScope.destroy());
+  let chapterScope = createScope();
+  viewScope.onCleanup(() => { detailActionsScope.destroy(); chapterScope.destroy(); });
   const renderDetailActions = () => {
     detailActionsScope.destroy(); detailActionsScope = createScope();
     detailActionsScope.button($('#back'), { label: '‹', title: 'Back', variant: 'text', onclick: () => history.back() });
     detailActionsScope.button($('#read-first'), { label: 'Read first chapter', variant: 'filled', disabled: !d.chapters.length, onclick: () => readAt(firstChapterIndex(d.chapters)) });
     if ($('#continue')) detailActionsScope.button($('#continue'), { label: 'Continue reading', variant: 'outlined', onclick: continueReading });
     detailActionsScope.button($('#meta-btn'), { label: 'Info', variant: 'text', onclick: toggleMeta });
+    const sourceOptions = allSourceProviders().filter(source => typeof source.adapter.search === 'function')
+      .map(source => ({ value: source.id, text: source.name }));
+    detailActionsScope.select($('#d-source-slot'), {
+      label: 'Chapter source', value: d.source.id, options: sourceOptions,
+      onchange: sourceId => switchChapterSource(sourceId),
+    });
+  };
+
+  let sourceRequest = 0;
+  const switchChapterSource = async sourceId => {
+    const source = allSourceProviders().find(item => item.id === sourceId);
+    if (!source) return;
+    if (source.id === d.source.id) { renderChapterList(); renderDetailActions(); return; }
+    const request = ++sourceRequest;
+    const list = $('#chlist');
+    list.innerHTML = '<div class="chapter-empty">Loading chapters from ' + esc(source.name) + '…</div>';
+    try {
+      let mangaId = S.selectedSourceItems?.[source.id]?.id;
+      if (!mangaId) {
+        const key = title => String(title || '').normalize('NFKC').toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+        const queryResults = await searchSource(source, d.title, 1);
+        const match = (queryResults || []).find(item => key(item.title) === key(d.title));
+        if (!match) throw new Error('This source did not return an exact title match.');
+        mangaId = match.id;
+      }
+      const next = await aggregateSourceDetails(source, mangaId, allSourceProviders());
+      if (request !== sourceRequest || S.detail !== d) return;
+      next.chapters = sortChapters(next.chapters);
+      next.source = source; next.mangaId = mangaId;
+      d = next; src = source; S.detail = next; S.selectedTitle = next.title || S.selectedTitle;
+      historyItem = S.history[historyKey(source.id, mangaId)];
+      $('#d-title').textContent = d.title;
+      $('#d-meta1').textContent = [d.status, d.year].filter(Boolean).join(' · ');
+      $('#d-meta2').textContent = [d.authors?.join(', '), d.genres?.join(', ')].filter(Boolean).join(' · ');
+      $('#d-desc').textContent = (d.description || '').slice(0, 1200);
+      updateCover(d);
+      renderChapterList();
+      renderDetailActions();
+    } catch (error) {
+      if (request !== sourceRequest) return;
+      list.innerHTML = `<div class="chapter-empty">Could not load chapters from ${esc(source.name)}: ${esc(error.message)}</div>`;
+      renderDetailActions();
+    }
   };
 
   const readAt = async (idx) => {
@@ -382,23 +422,32 @@ async function renderDetail(sourceId, mangaId) {
     }
     if (!cards.childElementCount) cards.innerHTML = '<div class="muted">no metadata found</div>';
   };
-  renderDetailActions();
-
   const list = $('#chlist');
-  d.chapters.forEach((ch, idx) => {
-    const row = document.createElement('div');
-    row.className = 'chapter';
-    const host = document.createElement('span'); row.appendChild(host); list.appendChild(row);
-    viewScope.card(host, {
-      variant: 'filled', className: 'chapter-m3-card', ariaLabel: `${ch.label} — ${ch.sourceName || src.name}`,
-      onclick: () => readAt(idx),
-      html: `<div class="chapter-content"><div class="cl">${esc(ch.label)}</div><div class="cd">${esc((ch.date || '').slice(0, 10))}<span class="chapter-source">${esc(ch.sourceName || src.name)}</span></div><span class="cbz-slot"></span></div>`,
+  const renderChapterList = () => {
+    chapterScope.destroy(); chapterScope = createScope();
+    list.replaceChildren();
+    $('#d-chapters').textContent = `${d.chapters.length} chapters · ${src.name} · ${S.settings.chapterOrder === 'asc' ? 'oldest' : 'newest'} first`;
+    if (!d.chapters.length) {
+      list.innerHTML = `<div class="chapter-empty">No chapters found on ${esc(src.name)}. Choose another source above to check it.</div>`;
+      return;
+    }
+    d.chapters.forEach((ch, idx) => {
+      const row = document.createElement('div');
+      row.className = 'chapter';
+      const host = document.createElement('span'); row.appendChild(host); list.appendChild(row);
+      chapterScope.card(host, {
+        variant: 'filled', className: 'chapter-m3-card', ariaLabel: `${ch.label} — ${src.name}`,
+        onclick: () => readAt(idx),
+        html: `<div class="chapter-content"><div class="cl">${esc(ch.label)}</div><div class="cd">${esc((ch.date || '').slice(0, 10))}</div><span class="cbz-slot"></span></div>`,
+      });
+      chapterScope.button(host.querySelector('.cbz-slot'), {
+        label: 'CBZ', title: 'Download chapter as CBZ', variant: 'text', size: 's',
+        onclick: event => { event?.stopPropagation?.(); downloadChapterCBZ(d, ch); },
+      });
     });
-    viewScope.button(host.querySelector('.cbz-slot'), {
-      label: 'CBZ', title: 'Download chapter as CBZ', variant: 'text', size: 's',
-      onclick: event => { event?.stopPropagation?.(); downloadChapterCBZ(d, ch); },
-    });
-  });
+  };
+  renderDetailActions();
+  renderChapterList();
 }
 
 // ------------------------------------------------------- chapter downloads ---
@@ -440,7 +489,7 @@ function renderRecentlyViewed() {
     const host = document.createElement('span'); card.appendChild(host); grid.appendChild(card);
     viewScope.card(host, {
       variant: 'elevated', className: 'bm-m3-result-card', ariaLabel: `${item.title} — open reading history`,
-      onclick: () => { S.selectedTitle = item.title; location.hash = `#/manga/${encodeURIComponent(item.sourceId)}/${encodeURIComponent(item.mangaId)}`; },
+      onclick: () => { S.selectedTitle = item.title; S.selectedSourceItems = null; location.hash = `#/manga/${encodeURIComponent(item.sourceId)}/${encodeURIComponent(item.mangaId)}`; },
       html: `<div class="bm-result-poster"><img class="cov" alt="" loading="lazy"><div class="bm-result-title">${esc(item.title)}</div><div class="history-progress">${esc(item.chapterLabel || 'Started reading')}</div></div>`,
     });
     loadImageInto(host.querySelector('img.cov'), item.cover);
@@ -459,7 +508,6 @@ function renderSettings() {
       <h2>Network</h2>
       <span id="s-backend-slot"></span>
       <span id="s-chapter-order-slot"></span>
-      <span id="s-preferred-source-slot"></span>
       <span id="s-pip-slot"></span><span id="s-pport-slot"></span><span id="s-wisp-slot"></span>
       <div class="row"><span id="s-apply"></span><span id="s-test"></span></div>
       <div class="statusline" id="s-netstatus"></div>
@@ -492,11 +540,6 @@ function renderSettings() {
     label: 'Chapter order', value: st.chapterOrder,
     options: [{ value: 'desc', text: 'Newest to oldest' }, { value: 'asc', text: 'Oldest to newest' }],
     onchange: value => { st.chapterOrder = value; saveSettings(); toast('Chapter order saved'); },
-  });
-  settingsScope.select($('#s-preferred-source-slot'), {
-    label: 'Preferred page source', value: st.preferredSource,
-    options: allSources().map(source => ({ value: source.id, text: source.name })),
-    onchange: value => { st.preferredSource = value; saveSettings(); toast(`Page source preference set to ${sourceById(value)?.name || value}`); },
   });
   settingsScope.textField($('#s-pip-slot'), { label: 'Pulsar server IP', value: st.pulsarHost });
   settingsScope.textField($('#s-pport-slot'), { label: 'Pulsar port', value: String(st.pulsarPort) });
