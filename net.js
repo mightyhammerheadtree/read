@@ -246,6 +246,29 @@ export async function getDOM(url, opts = {}) {
   return new DOMParser().parseFromString(text, 'text/html');
 }
 
+// Check image existence without downloading its full body. MangaTaro uses
+// sequentially named pages when its static HTML omits the client-rendered list.
+export async function checkImage(url, referer) {
+  try {
+    return await tryChain(url, { method: 'HEAD', referer, timeout: 25000 }, async (res, backend) => {
+      if (res.status === 404) { const error = new FinalError(`HTTP 404 probing image via ${backend}`); error.final = true; throw error; }
+      if (res.status === 405 || res.status === 501) { const error = new Error('HEAD image probe unsupported'); error.headUnsupported = true; throw error; }
+      if (res.status >= 400) throw new Error(`HTTP ${res.status} probing image via ${backend}`);
+      const type = res.headers?.get?.('content-type') || '';
+      if (type && !type.startsWith('image') && !type.startsWith('application/octet-stream')) throw new Error(`not an image via ${backend} (${type})`);
+      return true;
+    });
+  } catch (error) {
+    if (!error.headUnsupported && !/HEAD image probe unsupported/.test(error.message || '')) throw error;
+  }
+  return tryChain(url, { method: 'GET', headers: { Range: 'bytes=0-0' }, referer, timeout: 25000 }, async (res, backend) => {
+    if (res.status === 404) { const error = new FinalError(`HTTP 404 probing image via ${backend}`); error.final = true; throw error; }
+    if (res.status >= 400) throw new Error(`HTTP ${res.status} probing image via ${backend}`);
+    try { await res.body?.cancel(); } catch {}
+    return true;
+  });
+}
+
 // Fetch an image through the active backend and return a blob: URL.
 export async function loadImage(url, referer) {
   if (/(?:^|\.)(?:mfcdn\.net|mangahere\.com)$/i.test(hostOf(url))) {
@@ -333,4 +356,4 @@ export async function warmup(backend) {
   return true;
 }
 
-export default { getJSON, getText, getDOM, loadImage, configure, warmup, status };
+export default { getJSON, getText, getDOM, checkImage, loadImage, configure, warmup, status };
