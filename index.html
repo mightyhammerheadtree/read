@@ -11,17 +11,15 @@
   <link rel="stylesheet" href="./assets/app/styles.css"><link rel="modulepreload" href="./assets/m3svelte.js">
 </head>
 <body data-mode="manga">
-  <header class="bm-topbar"><span id="brand-slot"></span><span class="bm-wordmark">b-manga</span></header>
+  <header class="bm-topbar"><span id="brand-slot"></span><span class="bm-wordmark">b-manga</span>
+    <div id="reader-nav" hidden><div id="r-title"></div><span id="r-prev"></span><span id="r-next"></span><span id="r-fit-slot"></span></div>
+  </header>
   <main class="z-main" id="main" aria-live="polite"></main>
   <div id="settings-backdrop" hidden></div>
   <aside id="settings-drawer" role="dialog" aria-modal="true" aria-label="Settings" hidden>
     <div class="drawer-heading"><h2>Settings</h2><span id="settings-close-slot"></span></div>
     <div id="settings-content"></div>
   </aside>
-  <section id="reader" hidden aria-label="Manga reader">
-    <div id="reader-top"><span id="r-close"></span><div id="r-title"></div>
-      <div id="r-tools"><span id="r-fit-slot"></span><span id="r-prev"></span><span id="r-next"></span></div>
-    </div><div id="reader-body"><div id="r-pages"></div></div><div id="reader-bottom"><span id="r-count"></span></div>
-  </section>
+  <section id="reader" hidden aria-label="Manga reader"><div id="reader-body"><div id="r-pages"></div></div></section>
   <div id="b-manga-snackbar-host" aria-live="polite"></div><script type="module" src="./app.js"></script>
 </body></html>
