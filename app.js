@@ -777,25 +777,24 @@ function renderReaderPages() {
       const p = R.pages[i], ph = placeholders[i];
       if (!p || !ph) continue;
       try {
-        let blobUrl, imageError;
-        const candidates = [p.url, ...(p.fallbackUrls || [])];
-        for (let candidateIndex = 0; candidateIndex < candidates.length && !blobUrl; candidateIndex++) {
-          const retries = candidateIndex === 0 ? 2 : 1;
-          for (let attempt = 0; attempt < retries; attempt++) {
-            try { blobUrl = await Net.loadImage(candidates[candidateIndex], p.referer); break; }
-            catch (error) {
-              imageError = error;
-              if (attempt + 1 < retries) await new Promise(resolve => setTimeout(resolve, 600));
-            }
+        let blobUrl;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try { blobUrl = await Net.loadImage(p.url, p.referer); break; }
+          catch (error) {
+            if (attempt) throw error;
+            await new Promise(resolve => setTimeout(resolve, 600));
           }
         }
-        if (!blobUrl) throw imageError || new Error('image unavailable');
+        if (!blobUrl) throw new Error(`Image request failed: ${p.url}`);
         if (S.reader !== R) return;
         const img = document.createElement('img');
         img.src = blobUrl; img.alt = String(i + 1); img.loading = 'lazy';
         ph.replaceWith(img);
       } catch (error) {
-        if (S.reader === R) { ph.classList.add('err'); ph.textContent = `page ${i + 1} failed — ${error.message || 'network error'}`; }
+        if (S.reader === R && ph.isConnected) {
+          ph.classList.add('err');
+          ph.innerHTML = `page ${i + 1} failed — ${esc(error.message || 'network error')}<br><a href="${esc(p.url)}" target="_blank" rel="noreferrer">Test exact image URL</a>`;
+        }
       }
     }
   });
