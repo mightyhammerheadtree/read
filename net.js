@@ -1,9 +1,8 @@
-// Network layer: race isolated Pulsar and WISP tunnel transports in auto mode;
-// selected relay modes fall back to the other relay. libcurl.js provides TLS/HTTP.
+// Network layer: direct browser fetch first, then optional tunnel fallbacks.
 //
-//   auto    – race Pulsar and WISP; use the first validated response
-//   pulsar  – try Pulsar, then WISP
-//   wisp    – try WISP, then Pulsar
+//   auto    – direct where allowed, then Pulsar, then WISP
+//   pulsar  – Pulsar tunnel only
+//   wisp    – WISP relay only
 //
 // libcurl.js (vendor/, LGPL-3.0) provides the TLS/HTTP stack for the two
 // tunnel backends; its transport is either the built-in wisp client or our
@@ -17,14 +16,11 @@ export const Net = {
   pulsarPort: 4393,
   wispUrl: 'wss://truffled.lol/wisp/',
 
-  _libcurl: null,             // most recently loaded tunnel module
-  _libcurlPromise: null,
-  _libcurlByBackend: new Map(),
-  _libcurlPromises: new Map(),
-  _sessions: new Map(),
-  _tunnelQueues: new Map(),
-  _session: null,             // most recently used HTTPSession
-  _sessionBackend: null,
+  _libcurl: null,             // loaded module
+  _libcurlPromise: null,      // deduplicates WASM initialization
+  _session: null,             // HTTPSession for the active tunnel
+  _sessionBackend: null,      // which backend the session is bound to
+  _tunnelQueue: Promise.resolve(),
   _tunnel: null,              // PulsarTunnel
   _sticky: new Map(),         // host -> backend that worked recently
   _imgCache: new Map(),       // url -> blobUrl (bounded)
@@ -47,13 +43,25 @@ function hostOf(url) {
   try { return new URL(url).hostname; } catch (_) { return url; }
 }
 
+const TUNNEL_ONLY_HOSTS = [
+  'weebcentral.com', 'fanfox.net', 'mangafox.me', 'mangatown.com',
+  'mangataro.org', 'mangataro.yachts',
+];
+function isTunnelOnly(url) {
+  const host = hostOf(url);
+  return TUNNEL_ONLY_HOSTS.some(domain => host === domain || host.endsWith('.' + domain));
+}
+
 // -- backend ordering & sticky success ----------------------------------------
 
-function backendChain(_url, explicit) {
-  const selected = explicit || Net.backend;
-  if (selected === 'pulsar') return ['pulsar', 'wisp'];
-  if (selected === 'wisp') return ['wisp', 'pulsar'];
-  return ['pulsar', 'wisp'];
+function backendChain(url, explicit) {
+  if (explicit && explicit !== 'auto') return explicit === 'direct' && isTunnelOnly(url) ? ['pulsar', 'wisp'] : [explicit];
+  const base = isTunnelOnly(url) ? ['pulsar', 'wisp', 'direct'] : ['direct', 'pulsar', 'wisp'];
+  const chain = [];
+  const sticky = Net._sticky.get(hostOf(url));
+  if (sticky && base.includes(sticky)) chain.push(sticky);
+  for (const backend of base) if (!chain.includes(backend)) chain.push(backend);
+  return chain;
 }
 
 function markSuccess(backend, url) {
@@ -76,6 +84,17 @@ export function status() {
   };
 }
 
+// -- direct backend ------------------------------------------------------------
+
+async function directFetch(url, opts) {
+  if (location.protocol === 'https:' && /^http:\/\//i.test(url)) throw new Error('insecure URL requires tunnel transport');
+  const res = await fetch(url, {
+    method: opts.method || 'GET', headers: normalizeHeaders(opts.headers, url), body: opts.body,
+    signal: opts.timeout ? AbortSignal.timeout(opts.timeout) : undefined, redirect: 'follow',
+  });
+  return res;
+}
+
 // Non-retryable upstream response. Retryable source blocks are explicitly
 // marked non-final by the response validators below.
 class FinalError extends Error {
@@ -84,27 +103,23 @@ class FinalError extends Error {
 
 // -- tunnel backends (libcurl.js) ----------------------------------------------
 
-async function loadLibcurl(backend) {
-  if (Net._libcurlByBackend.has(backend)) return Net._libcurlByBackend.get(backend);
-  if (Net._libcurlPromises.has(backend)) return Net._libcurlPromises.get(backend);
-  const promise = (async () => {
-    // Each relay gets an isolated module/WASM instance so their transports can
-    // issue requests concurrently without mutating one shared libcurl transport.
-    const mod = await import(`./vendor/libcurl.mjs?backend=${backend}`);
+async function loadLibcurl() {
+  if (Net._libcurl) return Net._libcurl;
+  if (Net._libcurlPromise) return Net._libcurlPromise;
+  Net._libcurlPromise = (async () => {
+    const mod = await import('./vendor/libcurl.mjs');
     const lib = mod.libcurl || mod.default;
     await lib.load_wasm(new URL('./vendor/libcurl.wasm', import.meta.url).href);
-    Net._libcurlByBackend.set(backend, lib);
     Net._libcurl = lib;
     return lib;
   })();
-  Net._libcurlPromises.set(backend, promise);
-  try { return await promise; }
-  catch (error) { Net._libcurlPromises.delete(backend); throw error; }
+  try { return await Net._libcurlPromise; }
+  catch (error) { Net._libcurlPromise = null; throw error; }
 }
 
 async function tunnelFetchUnlocked(url, opts) {
+  const lib = await loadLibcurl();
   const backend = opts._backend; // 'pulsar' | 'wisp'
-  const lib = await loadLibcurl(backend);
 
   if (backend === 'pulsar') {
     // WebRTC can take ~30s to fail; don't retry the tunnel again for a while.
@@ -121,28 +136,24 @@ async function tunnelFetchUnlocked(url, opts) {
       emit();
       throw e;
     }
-    if (!Net._sessions.has(backend)) {
-      // libcurl.js constructs custom transports with `new`. Its socket factory
-      // is an arrow function, so wrap it in a constructible function that
-      // explicitly returns the WebSocket-shaped DataChannel adapter.
+    if (Net._sessionBackend !== 'pulsar') {
       const makeSocket = Net._tunnel.makeLibcurlTransport();
       lib.transport = function (url) { return makeSocket(url); };
       lib.set_websocket('wss://pulsar-tunnel.local/');
       Net._session = new lib.HTTPSession();
-      Net._sessions.set(backend, Net._session);
-      Net._sessionBackend = backend;
+      Net._sessionBackend = 'pulsar';
     }
   } else { // wisp
-    if (!Net._sessions.has(backend)) {
+    if (Net._sessionBackend !== 'wisp') {
+      if (Net._tunnel) { Net._tunnel.close(); Net._tunnel = null; }
       lib.transport = 'wisp';
       lib.set_websocket(Net.wispUrl);
       Net._session = new lib.HTTPSession();
-      Net._sessions.set(backend, Net._session);
-      Net._sessionBackend = backend;
+      Net._sessionBackend = 'wisp';
     }
   }
 
-  const session = Net._sessions.get(backend);
+  const session = Net._session;
   const headers = normalizeHeaders(opts.headers, url);
   if (opts.referer) headers['Referer'] = opts.referer;
   const res = await session.fetch(url, {
@@ -155,14 +166,11 @@ async function tunnelFetchUnlocked(url, opts) {
   return res;
 }
 
-// Keep each backend serialized internally, while allowing Pulsar and WISP to
-// run concurrently against their isolated libcurl module instances.
+// libcurl uses one active session/transport; serialize tunnel requests.
 async function tunnelFetch(url, opts) {
-  const backend = opts._backend;
-  const previous = Net._tunnelQueues.get(backend) || Promise.resolve();
+  const previous = Net._tunnelQueue;
   let release;
-  const queued = new Promise(resolve => { release = resolve; });
-  Net._tunnelQueues.set(backend, queued);
+  Net._tunnelQueue = new Promise(resolve => { release = resolve; });
   await previous;
   try { return await tunnelFetchUnlocked(url, opts); }
   finally { release(); }
@@ -174,33 +182,27 @@ async function tunnelFetch(url, opts) {
 // HTML page masquerading as a 200).
 
 async function fetchVia(backend, url, opts) {
+  if (backend === 'direct') return directFetch(url, opts);
   return tunnelFetch(url, Object.assign({ _backend: backend }, opts));
 }
 
 async function tryChain(url, opts, handle) {
-  const selected = opts.backend || Net.backend;
-  const chain = backendChain(url, selected);
-  const attempt = async backend => {
-    const res = await fetchVia(backend, url, opts);
-    const out = await handle(res, backend);
-    markSuccess(backend, url);
-    return out;
-  };
-  if (selected === 'auto') {
-    // Promise.any returns the first backend that produces a validated response;
-    // the other attempt remains isolated and cannot change the winner's data.
-    return Promise.any(chain.map(attempt));
-  }
-  let lastErr = null;
+  const chain = backendChain(url, opts.backend || Net.backend);
+  let lastError = null;
   for (const backend of chain) {
-    try { return await attempt(backend); }
-    catch (error) {
-      lastErr = error;
+    if (backend === 'direct' && (opts.noDirect || isTunnelOnly(url))) continue;
+    try {
+      const res = await fetchVia(backend, url, opts);
+      const result = await handle(res, backend);
+      markSuccess(backend, url);
+      return result;
+    } catch (error) {
+      lastError = error;
       if (error?.final) throw error;
       if (Net._sticky.get(hostOf(url)) === backend) Net._sticky.delete(hostOf(url));
     }
   }
-  throw lastErr || new Error('all network backends failed for ' + url);
+  throw lastError || new Error('all network backends failed for ' + url);
 }
 
 const CHALLENGE_RE = /bot challenge|just a moment|cf-chl|cloudflare|attention required|pardon our interruption|checking your browser/i;
@@ -292,7 +294,6 @@ export function configure(cfg = {}) {
   if (cfg.resetTunnel) {
     if (Net._tunnel) { Net._tunnel.close(); Net._tunnel = null; }
     Net._session = null;
-    Net._sessions.clear();
     Net._sessionBackend = null;
     // Keep the initialized WASM module alive; re-loading Emscripten WASM can
     // assert. A new HTTPSession is sufficient after transport reconfiguration.
