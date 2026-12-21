@@ -100,9 +100,10 @@ function streamPagesForChapter(chapter) { return streamSourcePages(chapter, allS
 
 async function loadImageInto(img, urls) {
   for (const url of [...new Set((Array.isArray(urls) ? urls : [urls]).filter(Boolean))]) {
-    try { img.src = await Net.loadImage(url); img.classList.remove('muted'); return; } catch {}
+    try { img.src = await Net.loadImage(url); img.classList.remove('muted'); return true; } catch {}
   }
   img.classList.add('muted');
+  return false;
 }
 
 // ------------------------------------------------------------------ router ---
@@ -187,7 +188,7 @@ async function doSearch() {
   S.search.loading = true;
   renderSearchResults();
   try {
-    const results = await searchAll(S.search.query, S.search.page, allSourceProviders());
+    const results = await searchAll(S.search.query, S.search.page, allSourceProviders(), S.settings.preferredSource);
     const titleKey = title => String(title || '').normalize('NFKC').toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
     for (const result of results) {
       const duplicate = S.search.results.find(item => item.sourceId === result.sourceId && item.id === result.id);
@@ -232,6 +233,10 @@ function renderSearchResults() {
       html: `<div class="bm-result-poster"><div class="bm-poster-image"><img class="cov" alt="" loading="lazy"><span class="source-count" data-level="${sourceLevel(r.sourceIds.length, searchableSourceCount())}" style="--source-hue:${sourceHue(r.sourceIds.length, searchableSourceCount())}" title="Found on ${esc(r.sourceNames.join(', '))}" aria-label="Found on ${r.sourceIds.length} sources">${r.sourceIds.length}</span></div><div class="bm-result-title">${esc(r.title)}</div></div>`,
       onclick: () => {
         const selected = r.sourceItems?.[S.settings.preferredSource];
+        if (!selected && S.settings.preferredSource !== r.sourceId && sourceById(S.settings.preferredSource)?.searchable) {
+          toast(`No ${sourceById(S.settings.preferredSource).name} result for ${r.title}; choose a source where it was found.`, 'err');
+          return;
+        }
         const sourceId = selected ? S.settings.preferredSource : r.sourceId;
         const mangaId = selected?.id || r.id;
         S.selectedTitle = selected?.title || r.title;
@@ -326,7 +331,11 @@ async function renderDetail(sourceId, mangaId) {
   $('#d-meta1').textContent = [d.status, d.year].filter(Boolean).join(' · ');
   $('#d-meta2').textContent = [d.authors && d.authors.join(', '), d.genres && d.genres.join(', ')].filter(Boolean).join(' · ');
   $('#d-desc').textContent = (d.description || '').slice(0, 1200);
-  loadImageInto(detailImage, [...(d.metadataProviders || []).map(provider => provider.cover), d.cover]);
+  loadImageInto(detailImage, [...(d.metadataProviders || []).map(provider => provider.cover), d.cover]).then(async loaded => {
+    if (loaded || S.detail !== d) return;
+    const fallback = (await metaLookup(d.title).catch(() => null))?.anilist?.cover;
+    if (fallback && S.detail === d) await loadImageInto(detailImage, fallback);
+  });
   $('#d-chapters').textContent = d.chapters.length + ` chapters — ${S.settings.chapterOrder === 'asc' ? 'oldest' : 'newest'} first`;
   if (!d.chapters.length) $('#chlist').innerHTML = `<div class="chapter-empty">No chapters were returned by ${esc(src.name)}. Try the MangaTown source, or check the selected relay in Settings.</div>`;
 
@@ -698,6 +707,7 @@ function renderReaderPages() {
       while (cursor < R.pages.length && S.reader === R) {
         const i = cursor++;
         const p = R.pages[i], ph = placeholders[i];
+        if (!p || !ph) continue;
         try {
           let blobUrl;
           for (let attempt = 0; attempt < 2; attempt++) {

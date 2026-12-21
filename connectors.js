@@ -56,8 +56,9 @@ export function streamSourcePages(chapter, catalog, preferredSource = 'mangatown
   return streamChapterFromProviders(chapter, catalog, preferredSource);
 }
 
-export async function searchAll(query, page = 1, catalog = sourceCatalog()) {
-  const providers = catalog.filter(source => source.searchable || source.adapter.searchable);
+export async function searchAll(query, page = 1, catalog = sourceCatalog(), preferredSource = '') {
+  const providers = catalog.filter(source => source.searchable || source.adapter.searchable)
+    .sort((a, b) => Number(b.id === preferredSource) - Number(a.id === preferredSource));
   const settled = await Promise.allSettled(providers.map(async source => ({
     source,
     results: await source.adapter.search(query, page),
