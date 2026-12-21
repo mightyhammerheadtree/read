@@ -19,7 +19,7 @@ const DEFAULTS = {
   pulsarPort: 4393,
   wispUrl: 'wss://truffled.lol/wisp/',
   customSites: [],   // {id, name, base}
-  fit: 'width', mode: 'strip', dir: 'ltr',
+  fit: 'width',
   chapterOrder: 'desc', // desc = newest to oldest
 };
 
@@ -39,12 +39,12 @@ let settingsScope = null;
 let searchCardScope = null;
 let searchPagerScope = null;
 let readerScope = null;
-let pageNavScope = null;
 
 function loadSettings() {
   try { Object.assign(S.settings, JSON.parse(localStorage.getItem('amalgam') || '{}')); } catch (_) {}
   const stored = S.settings;
   delete stored.preferredSource;
+  delete stored.mode; delete stored.dir;
   S.settings = Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), stored);
   if (S.settings.backend === 'server' || S.settings.backend === 'direct') S.settings.backend = 'auto';
   if (!['asc', 'desc'].includes(S.settings.chapterOrder)) S.settings.chapterOrder = 'desc';
@@ -131,7 +131,6 @@ function route() {
   searchCardScope?.destroy(); searchCardScope = null;
   searchPagerScope?.destroy(); searchPagerScope = null;
   readerScope?.destroy(); readerScope = null;
-  pageNavScope?.destroy(); pageNavScope = null;
   $('#reader').hidden = true;
   if (isDetail) renderDetail(decodeURIComponent(a || ''), decodeURIComponent(b || ''));
   else renderSearch();
@@ -610,27 +609,13 @@ function renderReaderControls(d, R) {
   readerScope?.destroy();
   readerScope = createScope();
   readerScope.select($('#r-fit-slot'), {
-    label: 'Fit', value: R.fit,
+    label: 'Image display', value: R.fit,
     options: [{ value: 'width', text: 'Fit width' }, { value: 'height', text: 'Fit height' }, { value: 'original', text: 'Original size' }],
     onchange: value => { R.fit = value; $('#reader').dataset.fit = value; S.settings.fit = value; saveSettings(); },
   });
   readerScope.button($('#r-close'), { label: '×', title: 'Close reader', variant: 'text', square: true, onclick: closeReader });
-  readerScope.button($('#r-mode'), { label: R.mode === 'strip' ? '▤' : '▣', title: R.mode === 'strip' ? 'Switch to single-page view' : 'Switch to scrolling view', variant: 'text', square: true, onclick: () => {
-    R.mode = R.mode === 'strip' ? 'single' : 'strip';
-    $('#reader').dataset.mode = R.mode; S.settings.mode = R.mode; saveSettings();
-    renderReaderPages(); renderReaderControls(d, R);
-  } });
-  readerScope.button($('#r-dir'), { label: R.dir === 'rtl' ? '⇠' : '⇢', title: 'Toggle reading direction', variant: 'text', square: true, onclick: () => {
-    R.dir = R.dir === 'ltr' ? 'rtl' : 'ltr'; S.settings.dir = R.dir; saveSettings(); renderReaderControls(d, R);
-  } });
-  readerScope.button($('#r-prev'), { label: '‹', title: 'Previous chapter', variant: 'text', square: true, onclick: () => {
-    if (R.idx > 0) openReader(d, R.idx - 1);
-    else toast(S.settings.chapterOrder === 'asc' ? 'first (oldest) chapter' : 'first (newest) chapter');
-  } });
-  readerScope.button($('#r-next'), { label: '›', title: 'Next chapter', variant: 'text', square: true, onclick: () => {
-    if (R.idx < d.chapters.length - 1) openReader(d, R.idx + 1);
-    else toast(S.settings.chapterOrder === 'asc' ? 'last (newest) chapter' : 'last (oldest) chapter');
-  } });
+  readerScope.button($('#r-prev'), { label: 'Previous', title: 'Previous chapter', variant: 'filled', className: 'reader-chapter-button', onclick: () => navigateReaderChapter('prev') });
+  readerScope.button($('#r-next'), { label: 'Next', title: 'Next chapter', variant: 'filled', className: 'reader-chapter-button', onclick: () => navigateReaderChapter('next') });
 }
 
 function openReader(d, chapterIndex) {
@@ -639,15 +624,14 @@ function openReader(d, chapterIndex) {
   const sameChapter = saved?.chapterId === chapter.id && saved.chapterSourceId === (chapter.sourceId || d.source.id);
   const R = {
     d, idx: chapterIndex,
-    fit: S.settings.fit, mode: S.settings.mode, dir: S.settings.dir,
-    pages: [], page: sameChapter ? saved.page || 0 : 0, loading: true,
+    fit: S.settings.fit,
+    pages: [], page: 0, loading: true, loadPromise: null,
   };
   saveHistory(d, chapter, R.page, sameChapter ? saved.pageCount || 0 : 0);
   S.reader = R;
   const reader = $('#reader');
   reader.hidden = false;
   reader.dataset.fit = R.fit;
-  reader.dataset.mode = R.mode;
 
   const ch = d.chapters[R.idx];
   $('#r-title').textContent = d.title + ' — ' + ch.label;
@@ -656,14 +640,9 @@ function openReader(d, chapterIndex) {
   document.onkeydown = (e) => {
     if (reader.hidden) return;
     if (e.key === 'Escape') closeReader();
-    if (R.mode !== 'single') return;
-    const left = R.dir === 'rtl' ? 'next' : 'prev';
-    const right = R.dir === 'rtl' ? 'prev' : 'next';
-    if (e.key === 'ArrowLeft') readerPage(left);
-    if (e.key === 'ArrowRight') readerPage(right);
   };
 
-  loadReaderPages();
+  R.loadPromise = loadReaderPages();
 }
 
 function closeReader() {
@@ -675,13 +654,30 @@ function closeReader() {
   route();
 }
 
-function readerPage(which) {
+async function navigateReaderChapter(direction) {
   const R = S.reader;
-  if (!R || R.mode !== 'single') return;
-  if (which === 'next' && R.page < R.pages.length - 1) R.page++;
-  if (which === 'prev' && R.page > 0) R.page--;
-  saveHistory(R.d, R.d.chapters[R.idx], R.page, R.pages.length);
-  renderReaderPages();
+  if (!R) return;
+  const nextIndex = R.idx + (direction === 'next' ? 1 : -1);
+  if (nextIndex >= 0 && nextIndex < R.d.chapters.length) {
+    openReader(R.d, nextIndex);
+    return;
+  }
+  if (direction === 'next' && R.d.source.id === 'mangataro') {
+    let next = R.d.chapters[R.idx]?.nextChapter;
+    if (!next && R.loading && R.loadPromise) {
+      await R.loadPromise;
+      if (S.reader !== R) return;
+      next = R.d.chapters[R.idx]?.nextChapter;
+    }
+    if (next?.url) {
+      const existing = R.d.chapters.findIndex(chapter => chapter.url === next.url || chapter.id === next.id);
+      const index = existing >= 0 ? existing : R.idx + 1;
+      if (existing < 0) R.d.chapters.splice(index, 0, next);
+      openReader(R.d, index);
+      return;
+    }
+  }
+  toast(direction === 'next' ? 'No next chapter link was found.' : 'This is the first available chapter.');
 }
 
 async function loadReaderPages() {
@@ -713,64 +709,45 @@ function renderReaderPages() {
   const R = S.reader;
   if (!R) return;
   const box = $('#r-pages');
-  pageNavScope?.destroy(); pageNavScope = createScope();
   box.innerHTML = '';
   if (!R.pages.length) {
     box.innerHTML = `<div class="r-placeholder ${R.error ? 'err' : ''}">${R.loading ? 'loading pages…' : esc(R.error || 'no pages found')}</div>`;
     $('#r-count').textContent = '';
     return;
   }
-  if (R.mode === 'single') {
-    const img = document.createElement('img');
-    img.alt = '';
-    box.appendChild(img);
-    const p = R.pages[R.page];
-    Net.loadImage(p.url, p.referer).then(u => { if (S.reader === R) img.src = u; }).catch(e => {
-      if (S.reader === R) box.innerHTML = `<div class="r-placeholder err">failed: ${esc(e.message || p.url.slice(0, 60))}</div>`;
-    });
-    $('#r-count').textContent = (R.page + 1) + ' / ' + R.pages.length;
-    // subtle nav zones
-    const prev = document.createElement('span'), next = document.createElement('span');
-    box.appendChild(prev); box.appendChild(next);
-    pageNavScope.button(prev, { label: '‹ Previous page', variant: 'text', onclick: () => readerPage('prev') });
-    pageNavScope.button(next, { label: 'Next page ›', variant: 'text', onclick: () => readerPage('next') });
-  } else {
-    const placeholders = R.pages.map((p, i) => {
-      const ph = document.createElement('div');
-      ph.className = 'r-placeholder';
-      ph.textContent = (i + 1) + ' / ' + R.pages.length;
-      box.appendChild(ph);
-      return ph;
-    });
-    $('#r-count').textContent = R.pages.length + ' pages';
-    // Bound concurrent tunnel streams instead of opening dozens of sockets at
-    // once; this is especially important for long chapters.
-    let cursor = 0;
-    const workers = Array.from({ length: Math.min(4, R.pages.length) }, async () => {
-      while (cursor < R.pages.length && S.reader === R) {
-        const i = cursor++;
-        const p = R.pages[i], ph = placeholders[i];
-        if (!p || !ph) continue;
-        try {
-          let blobUrl;
-          for (let attempt = 0; attempt < 2; attempt++) {
-            try { blobUrl = await Net.loadImage(p.url, p.referer); break; }
-            catch (error) {
-              if (attempt) throw error;
-              await new Promise(resolve => setTimeout(resolve, 600));
-            }
+  const placeholders = R.pages.map((p, i) => {
+    const ph = document.createElement('div');
+    ph.className = 'r-placeholder';
+    ph.textContent = (i + 1) + ' / ' + R.pages.length;
+    box.appendChild(ph);
+    return ph;
+  });
+  $('#r-count').textContent = R.pages.length + ' pages';
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(4, R.pages.length) }, async () => {
+    while (cursor < R.pages.length && S.reader === R) {
+      const i = cursor++;
+      const p = R.pages[i], ph = placeholders[i];
+      if (!p || !ph) continue;
+      try {
+        let blobUrl;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try { blobUrl = await Net.loadImage(p.url, p.referer); break; }
+          catch (error) {
+            if (attempt) throw error;
+            await new Promise(resolve => setTimeout(resolve, 600));
           }
-          if (S.reader !== R) return;
-          const img = document.createElement('img');
-          img.src = blobUrl; img.alt = String(i + 1); img.loading = 'lazy';
-          ph.replaceWith(img);
-        } catch (error) {
-          if (S.reader === R) { ph.classList.add('err'); ph.textContent = `page ${i + 1} failed — ${error.message || 'network error'}`; }
         }
+        if (S.reader !== R) return;
+        const img = document.createElement('img');
+        img.src = blobUrl; img.alt = String(i + 1); img.loading = 'lazy';
+        ph.replaceWith(img);
+      } catch (error) {
+        if (S.reader === R) { ph.classList.add('err'); ph.textContent = `page ${i + 1} failed — ${error.message || 'network error'}`; }
       }
-    });
-    Promise.all(workers);
-  }
+    }
+  });
+  Promise.all(workers);
 }
 
 // --------------------------------------------------------------------- boot --
