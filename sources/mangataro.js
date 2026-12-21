@@ -134,7 +134,22 @@ export const mangataro = {
     });
     if (!urls.length) throw new Error('MangaTaro did not expose chapter page images.');
 
-    for (const page of urls) yield { url: page, referer: url };
+    for (const page of urls) {
+      const parsed = new URL(page);
+      const file = parsed.pathname.match(/^(.*\/)(\d+)\.(webp|jpe?g|png)$/i);
+      const fallbackUrls = [];
+      if (file) {
+        const pageNumber = Number(file[2]);
+        const names = [...new Set([String(pageNumber), String(pageNumber).padStart(2, '0'), String(pageNumber).padStart(3, '0'), String(pageNumber).padStart(4, '0')])];
+        for (const name of names) {
+          const path = `${file[1]}${name}.${file[3]}`;
+          const candidate = new URL(page);
+          candidate.pathname = path;
+          if (candidate.href !== page) fallbackUrls.push(candidate.href);
+        }
+      }
+      yield { url: page, fallbackUrls, referer: url };
+    }
   },
 
   async pages(chapterUrl) {
