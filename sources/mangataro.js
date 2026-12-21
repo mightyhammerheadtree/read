@@ -5,6 +5,8 @@ const BASE = 'https://mangataro.org';
 const absolute = (value, base) => { try { return new URL(value, base).href; } catch { return ''; } };
 const slugFrom = path => path.match(/^\/(?:manga|series|title|comic|read)\/([^/]+)/i)?.[1] || path.match(/^\/([\w-]+)\/?$/i)?.[1] || '';
 const chapterNumber = value => Number(value.match(/(?:ch(?:apter)?)[-\s.]*(\d+(?:\.\d+)?)/i)?.[1] || NaN);
+const chapterSeedCache = new Map();
+const chapterResultCache = new Map();
 
 function resultCard(anchor) {
   let node = anchor;
@@ -26,15 +28,31 @@ function mangaChapterLink(anchor, base, slug, allowDifferentSlug = false) {
   return { id: url, url, number, label: Number.isFinite(number) ? `Chapter ${number}` : text || 'Chapter', date: textOf(anchor.querySelector('time')) };
 }
 
-function firstChapterLink(doc, mangaUrl, slug) {
-  const links = [...doc.querySelectorAll('a[href*="/read/"]')]
+function mangaChapterLinks(doc, mangaUrl, slug) {
+  const seen = new Set();
+  return [...doc.querySelectorAll('a[href*="/read/"]')]
     .map(anchor => ({ anchor, chapter: mangaChapterLink(anchor, mangaUrl, slug, true) }))
-    .filter(({ chapter }) => chapter)
-    .filter(({ anchor }) => !/\b(?:next|previous)\s+chapter\b/i.test(textOf(anchor)));
-  const reading = links.find(({ anchor }) => /(?:read|start)\s+(?:first\s+)?chapter/i.test(textOf(anchor)));
-  if (reading) return reading.chapter;
-  links.sort((a, b) => (Number.isFinite(a.chapter.number) ? a.chapter.number : Infinity) - (Number.isFinite(b.chapter.number) ? b.chapter.number : Infinity));
-  return links[0]?.chapter || null;
+    .filter(({ chapter }) => chapter && !seen.has(chapter.url) && seen.add(chapter.url))
+    .filter(({ anchor }) => !/\b(?:next|previous)\s+chapter\b/i.test(textOf(anchor)))
+    .map(item => item.chapter)
+    .sort((a, b) => {
+      if (Number.isFinite(a.number) && Number.isFinite(b.number)) return a.number - b.number;
+      if (Number.isFinite(a.number)) return -1;
+      if (Number.isFinite(b.number)) return 1;
+      return String(a.label).localeCompare(String(b.label), undefined, { numeric: true });
+    });
+}
+
+function firstChapterLink(doc, mangaUrl, slug) {
+  const chapters = mangaChapterLinks(doc, mangaUrl, slug);
+  const reading = [...doc.querySelectorAll('a[href*="/read/"]')]
+    .find(anchor => /(?:read|start)\s+(?:first\s+)?chapter/i.test(textOf(anchor)));
+  if (reading) return mangaChapterLink(reading, mangaUrl, slug, true);
+  return chapters[0] || null;
+}
+
+function withMangaTaroSource(chapter) {
+  return { ...chapter, sourceId: 'mangataro', sourceName: 'MangaTaro', variants: [{ sourceId: 'mangataro', sourceName: 'MangaTaro', id: chapter.id, url: chapter.url }] };
 }
 
 function nextChapterLink(doc, chapterUrl, slug) {
@@ -103,15 +121,76 @@ export const mangataro = {
     const pageText = textOf(doc.body || doc.documentElement);
     const chapterCount = Number(pageText.match(/\bread\s*\(\s*(\d+)\s*\)/i)?.[1]) ||
       Number(pageText.match(/\b(\d+)\s+chapters?\b/i)?.[1]) || 0;
-    let first = firstChapterLink(doc, mangaUrl, slug);
+    let chapters = mangaChapterLinks(doc, mangaUrl, slug);
+    if (!chapters.length) {
+      const first = firstChapterLink(doc, mangaUrl, slug);
+      if (first) chapters = [first];
+    }
+    let seedChapters = chapters;
     if (readerMatch) {
       const currentUrl = requestedUrl;
-      first = { id: currentUrl, url: currentUrl, number: chapterNumber(currentUrl), label: Number.isFinite(chapterNumber(currentUrl)) ? `Chapter ${chapterNumber(currentUrl)}` : 'Chapter', date: '' };
+      chapters = [{ id: currentUrl, url: currentUrl, number: chapterNumber(currentUrl), label: Number.isFinite(chapterNumber(currentUrl)) ? `Chapter ${chapterNumber(currentUrl)}` : 'Chapter', date: '' }];
+      if (!seedChapters.length) seedChapters = chapters;
     }
+    chapterSeedCache.set(mangaUrl, { slug, chapterCount, chapters: seedChapters });
     return {
       title, cover: absolute(image || '', mangaUrl) || null, description, chapterCount,
-      status: '', year: '', authors: [], genres: [], chapters: first ? [first] : [],
+      status: '', year: '', authors: [], genres: [], chapters,
     };
+  },
+
+  async discoverChapters(id, onProgress = () => {}) {
+    const requestedUrl = absolute(id, BASE);
+    const slug = slugFrom(new URL(requestedUrl).pathname);
+    const mangaUrl = `${BASE}/manga/${slug}`;
+    const cached = chapterResultCache.get(mangaUrl);
+    if (cached) return cached.map(chapter => ({ ...chapter }));
+
+    let seed = chapterSeedCache.get(mangaUrl);
+    if (!seed) {
+      const doc = await Net.getDOM(mangaUrl, { referer: BASE + '/' });
+      const pageText = textOf(doc.body || doc.documentElement);
+      const total = Number(pageText.match(/\bread\s*\(\s*(\d+)\s*\)/i)?.[1]) ||
+        Number(pageText.match(/\b(\d+)\s+chapters?\b/i)?.[1]) || 0;
+      seed = { slug, chapterCount: total, chapters: mangaChapterLinks(doc, mangaUrl, slug) };
+      if (!seed.chapters.length) {
+        const first = firstChapterLink(doc, mangaUrl, slug);
+        if (first) seed.chapters = [first];
+      }
+      chapterSeedCache.set(mangaUrl, seed);
+    }
+
+    const total = Math.max(Number(seed.chapterCount) || 0, seed.chapters.length);
+    const found = new Map(seed.chapters.map(chapter => [chapter.url, withMangaTaroSource(chapter)]));
+    const report = () => onProgress({ loaded: Math.min(found.size, total), total });
+    report();
+    if (!total || found.size >= total) {
+      const result = [...found.values()].slice(0, total || undefined);
+      chapterResultCache.set(mangaUrl, result);
+      return result.map(chapter => ({ ...chapter }));
+    }
+
+    let current = seed.chapters[0];
+    const visited = new Set();
+    try {
+      while (current && found.size < total) {
+        if (visited.has(current.url)) break;
+        visited.add(current.url);
+        const doc = await Net.getDOM(current.url, { referer: mangaUrl });
+        const next = nextChapterLink(doc, current.url, seed.slug || slug);
+        if (!next || visited.has(next.url)) break;
+        if (!found.has(next.url)) found.set(next.url, withMangaTaroSource(next));
+        current = next;
+        report();
+      }
+    } catch (error) {
+      error.discoveredChapters = [...found.values()];
+      throw error;
+    }
+
+    const result = [...found.values()];
+    if (result.length >= total) chapterResultCache.set(mangaUrl, result);
+    return result.map(chapter => ({ ...chapter }));
   },
 
   async *iteratePages(chapterUrl, currentChapter = null, onProgress = null) {

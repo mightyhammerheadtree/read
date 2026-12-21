@@ -49,6 +49,7 @@ let settingsScope = null;
 let searchCardScope = null;
 let searchPagerScope = null;
 let readerScope = null;
+let readerReturnCallback = null;
 
 function loadSettings() {
   try { Object.assign(S.settings, JSON.parse(localStorage.getItem('amalgam') || '{}')); } catch (_) {}
@@ -364,11 +365,15 @@ async function renderDetail(sourceId, mangaId) {
 
   let detailActionsScope = createScope();
   let chapterScope = createScope();
-  viewScope.onCleanup(() => { detailActionsScope.destroy(); chapterScope.destroy(); });
+  let chapterDiscoveryActive = false;
+  let chapterDiscoveryIncomplete = false;
+  let chapterDiscoveryProgress = { loaded: d.chapters.length, total: Number(d.chapterCount) || d.chapters.length };
+  let chapterDiscoveryRequest = 0;
+  viewScope.onCleanup(() => { chapterDiscoveryRequest++; readerReturnCallback = null; detailActionsScope.destroy(); chapterScope.destroy(); });
   const renderDetailActions = () => {
     detailActionsScope.destroy(); detailActionsScope = createScope();
     detailActionsScope.button($('#back'), { label: 'Back', title: 'Back to search', variant: 'filled', className: 'detail-back-button', onclick: () => { location.hash = '#/search'; } });
-    detailActionsScope.button($('#continue'), { label: 'Continue reading', variant: 'filled', size: 'm', className: 'continue-reading-button', disabled: !d.chapters.length, onclick: continueReading });
+    detailActionsScope.button($('#continue'), { label: continueReadingLabel(), variant: 'filled', size: 'm', className: 'continue-reading-button', disabled: !d.chapters.length || chapterDiscoveryActive, onclick: continueReading });
     detailActionsScope.button($('#d-order-slot'), { label: chapterOrderLabel(), variant: 'outlined', size: 'm', className: 'chapter-order-toggle', title: 'Toggle chapter order', onclick: toggleChapterOrder });
     const sourceOptions = allSourceProviders().filter(source => typeof source.adapter.search === 'function')
       .map(source => ({ value: source.id, text: source.name }));
@@ -377,12 +382,18 @@ async function renderDetail(sourceId, mangaId) {
       onchange: sourceId => switchChapterSource(sourceId),
     });
   };
+  readerReturnCallback = () => {
+    historyItem = S.history[historyKey(d.source.id, d.mangaId || d.id)];
+    renderDetailActions();
+  };
 
   let sourceRequest = 0;
   const switchChapterSource = async sourceId => {
     const source = allSourceProviders().find(item => item.id === sourceId);
     if (!source) return;
     if (source.id === d.source.id) { renderChapterList(); renderDetailActions(); return; }
+    chapterDiscoveryRequest++;
+    chapterDiscoveryActive = false;
     const request = ++sourceRequest;
     const list = $('#chlist');
     const loadingStartedAt = Date.now();
@@ -413,8 +424,11 @@ async function renderDetail(sourceId, mangaId) {
       d = next; src = source; S.detail = next; S.selectedTitle = next.title || S.selectedTitle;
       historyItem = S.history[historyKey(source.id, mangaId)];
       renderPrimaryInfo();
+      chapterDiscoveryIncomplete = false;
+      chapterDiscoveryProgress = { loaded: d.chapters.length, total: Number(d.chapterCount) || d.chapters.length };
       renderChapterList();
       renderDetailActions();
+      startChapterDiscovery();
     } catch (error) {
       loadingScope.destroy();
       if (request !== sourceRequest) return;
@@ -430,10 +444,20 @@ async function renderDetail(sourceId, mangaId) {
     }
     openReader(d, idx);
   };
+  const continueReadingLabel = () => {
+    const savedLabel = historyItem?.chapterSourceId === d.source.id ? historyItem.chapterLabel : '';
+    const match = String(savedLabel || '').match(/(?:chapter|ch\.?)[\s#-]*([\d.]+)/i);
+    return match ? `Continue Chapter ${match[1]}` : (savedLabel ? `Continue ${savedLabel}` : 'Continue reading');
+  };
   const continueReading = () => {
-    if (!d.chapters.length) return;
-    const savedIndex = historyItem && d.chapters.findIndex(ch =>
-      ch.id === historyItem.chapterId && (ch.sourceId || d.source.id) === historyItem.chapterSourceId);
+    if (!d.chapters.length || chapterDiscoveryActive) return;
+    let savedIndex = historyItem && d.chapters.findIndex(ch =>
+      (ch.id === historyItem.chapterId || ch.url === historyItem.chapterId) &&
+      (!historyItem.chapterSourceId || (ch.sourceId || d.source.id) === historyItem.chapterSourceId));
+    if (savedIndex < 0 && historyItem?.chapterSourceId === d.source.id) {
+      const savedNumber = String(historyItem.chapterLabel || '').match(/(?:chapter|ch\.?)[\s#-]*([\d.]+)/i)?.[1];
+      if (savedNumber) savedIndex = d.chapters.findIndex(ch => Number(ch.number) === Number(savedNumber));
+    }
     readAt(savedIndex >= 0 ? savedIndex : firstChapterIndex(d.chapters));
   };
 
@@ -452,7 +476,11 @@ async function renderDetail(sourceId, mangaId) {
     list.classList.toggle('single-entry', d.chapters.length === 1);
     list.replaceChildren();
     const chapterTotal = d.chapterCount || d.chapters.length;
-    $('#d-chapters').textContent = `${chapterTotal} chapters · ${src.name}`;
+    $('#d-chapters').textContent = chapterDiscoveryActive
+      ? `Loading ${chapterDiscoveryProgress.loaded}/${chapterDiscoveryProgress.total} chapters · ${src.name}`
+      : chapterDiscoveryIncomplete
+        ? `${d.chapters.length}/${chapterTotal} chapters loaded · ${src.name}`
+        : `${chapterTotal} chapters · ${src.name}`;
     if (!d.chapters.length) {
       list.innerHTML = `<div class="chapter-empty">No chapters found on ${esc(src.name)}. Choose another source above to check it.</div>`;
       return;
@@ -472,8 +500,42 @@ async function renderDetail(sourceId, mangaId) {
       });
     });
   };
+  const startChapterDiscovery = async () => {
+    const adapter = d.source.adapter;
+    const expected = Number(d.chapterCount) || 0;
+    if (d.source.id !== 'mangataro' || typeof adapter.discoverChapters !== 'function' || !expected || d.chapters.length >= expected) return;
+    const snapshot = d;
+    const request = ++chapterDiscoveryRequest;
+    chapterDiscoveryActive = true;
+    chapterDiscoveryIncomplete = false;
+    chapterDiscoveryProgress = { loaded: d.chapters.length, total: expected };
+    renderChapterList();
+    renderDetailActions();
+    try {
+      const chapters = await adapter.discoverChapters(d.mangaId, progress => {
+        if (request !== chapterDiscoveryRequest || d !== snapshot || S.detail !== snapshot) return;
+        chapterDiscoveryProgress = { loaded: progress.loaded, total: progress.total || expected };
+        $('#d-chapters').textContent = `Loading ${chapterDiscoveryProgress.loaded}/${chapterDiscoveryProgress.total} chapters · ${src.name}`;
+      });
+      if (request !== chapterDiscoveryRequest || d !== snapshot || S.detail !== snapshot) return;
+      d.chapters = sortChapters(chapters);
+      chapterDiscoveryIncomplete = d.chapters.length < expected;
+    } catch (error) {
+      if (request !== chapterDiscoveryRequest || d !== snapshot || S.detail !== snapshot) return;
+      if (error.discoveredChapters?.length) d.chapters = sortChapters(error.discoveredChapters);
+      chapterDiscoveryIncomplete = true;
+      toast(`Loaded ${d.chapters.length}/${expected} MangaTaro chapters: ${error.message}`, 'err');
+    } finally {
+      if (request === chapterDiscoveryRequest && d === snapshot && S.detail === snapshot) {
+        chapterDiscoveryActive = false;
+        renderChapterList();
+        renderDetailActions();
+      }
+    }
+  };
   renderDetailActions();
   renderChapterList();
+  startChapterDiscovery();
 }
 
 // ------------------------------------------------------- chapter downloads ---
@@ -697,6 +759,7 @@ function closeReader() {
   document.onkeydown = null;
   S.reader = null;
   if (mangaTitle) setPageTitle(mangaTitle);
+  readerReturnCallback?.();
 }
 
 async function navigateReaderChapter(direction) {
