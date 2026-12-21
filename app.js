@@ -330,30 +330,35 @@ async function renderDetail(sourceId, mangaId) {
         <div class="chapterlist" id="chlist"></div>
       </div>
     </section>
-    <h2>Metadata</h2>
-    <div class="metacards" id="metacards"></div>`;
+    `;
 
   const detailImage = $('.detail img.cov');
   $('#d-title').textContent = d.title;
   $('#d-meta1').textContent = [d.status, d.year].filter(Boolean).join(' · ');
   $('#d-meta2').textContent = [d.authors && d.authors.join(', '), d.genres && d.genres.join(', ')].filter(Boolean).join(' · ');
   $('#d-desc').textContent = (d.description || '').slice(0, 1200);
-  let coverRequest = 0;
-  const updateCover = async detail => {
-    const request = ++coverRequest;
-    const loaded = await loadImageInto(detailImage, [...(detail.metadataProviders || []).map(provider => provider.cover), detail.cover]);
-    if (loaded || request !== coverRequest) return;
-    const fallback = (await metaLookup(detail.title).catch(() => null))?.anilist?.cover;
-    if (fallback && request === coverRequest && S.detail === detail) await loadImageInto(detailImage, fallback);
+  let primaryMetadata = null;
+  const renderPrimaryInfo = () => {
+    const info = primaryMetadata || d;
+    $('#d-title').textContent = info.title || d.title;
+    $('#d-meta1').textContent = [info.status, info.year].filter(Boolean).join(' · ');
+    $('#d-meta2').textContent = [info.authors?.join(', '), info.genres?.join(', ')].filter(Boolean).join(' · ');
+    $('#d-desc').textContent = (info.description || '').slice(0, 1200);
+    if (primaryMetadata?.cover) loadImageInto(detailImage, primaryMetadata.cover);
+    else loadImageInto(detailImage, [...(d.metadataProviders || []).map(provider => provider.cover), d.cover]);
   };
-  updateCover(d);
+  renderPrimaryInfo();
+  void metaLookup(d.title).catch(() => ({})).then(meta => {
+    primaryMetadata = meta.anilist || meta.mangaupdates || null;
+    if (primaryMetadata && detailImage.isConnected) renderPrimaryInfo();
+  });
 
   let detailActionsScope = createScope();
   let chapterScope = createScope();
   viewScope.onCleanup(() => { detailActionsScope.destroy(); chapterScope.destroy(); });
   const renderDetailActions = () => {
     detailActionsScope.destroy(); detailActionsScope = createScope();
-    detailActionsScope.button($('#back'), { label: 'Back', title: 'Back', variant: 'outlined', onclick: () => history.back() });
+    detailActionsScope.button($('#back'), { label: 'Back', title: 'Back', variant: 'filled', className: 'detail-back-button', onclick: () => history.back() });
     detailActionsScope.button($('#continue'), { label: 'Continue reading', variant: 'filled', size: 'm', className: 'continue-reading-button', disabled: !d.chapters.length, onclick: continueReading });
     detailActionsScope.button($('#d-order-slot'), { label: chapterOrderLabel(), variant: 'outlined', size: 'm', className: 'chapter-order-toggle', title: 'Toggle chapter order', onclick: toggleChapterOrder });
     const sourceOptions = allSourceProviders().filter(source => typeof source.adapter.search === 'function')
@@ -398,14 +403,9 @@ async function renderDetail(sourceId, mangaId) {
       next.source = source; next.mangaId = mangaId;
       d = next; src = source; S.detail = next; S.selectedTitle = next.title || S.selectedTitle;
       historyItem = S.history[historyKey(source.id, mangaId)];
-      $('#d-title').textContent = d.title;
-      $('#d-meta1').textContent = [d.status, d.year].filter(Boolean).join(' · ');
-      $('#d-meta2').textContent = [d.authors?.join(', '), d.genres?.join(', ')].filter(Boolean).join(' · ');
-      $('#d-desc').textContent = (d.description || '').slice(0, 1200);
-      updateCover(d);
+      renderPrimaryInfo();
       renderChapterList();
       renderDetailActions();
-      loadMetadata();
     } catch (error) {
       loadingScope.destroy();
       if (request !== sourceRequest) return;
@@ -437,28 +437,6 @@ async function renderDetail(sourceId, mangaId) {
     renderDetailActions();
   };
 
-  let metadataRequest = 0;
-  const loadMetadata = async () => {
-    const request = ++metadataRequest;
-    const cards = $('#metacards');
-    cards.innerHTML = '<div class="muted">Loading metadata…</div>';
-    const meta = await metaLookup(d.title).catch(() => ({}));
-    if (request !== metadataRequest || S.detail !== d) return;
-    cards.innerHTML = '';
-    for (const m of [meta.anilist, meta.mangaupdates]) {
-      if (!m) continue;
-      const el = document.createElement('div');
-      el.className = 'metacard';
-      el.innerHTML = `
-        <div class="mt">${esc(m.provider)}${m.score ? ' · ' + esc(m.score) : ''}${m.year ? ' · ' + esc(m.year) : ''}${m.status ? ' · ' + esc(m.status) : ''}</div>
-        <div class="row2">${m.cover ? '<img alt="">' : ''}<div><b>${esc(m.title)}</b><br><span class="muted small">${esc((m.genres || []).join(', '))}</span></div></div>
-        <p>${esc((m.description || '').slice(0, 700))}</p>
-        <a class="small" href="${esc(m.url)}" target="_blank" rel="noreferrer">Open on ${esc(m.provider)} ↗</a>`;
-      if (m.cover) loadImageInto(el.querySelector('img'), m.cover);
-      cards.appendChild(el);
-    }
-    if (!cards.childElementCount) cards.innerHTML = '<div class="muted">No metadata found.</div>';
-  };
   const list = $('#chlist');
   const renderChapterList = () => {
     chapterScope.destroy(); chapterScope = createScope();
@@ -486,7 +464,6 @@ async function renderDetail(sourceId, mangaId) {
   };
   renderDetailActions();
   renderChapterList();
-  loadMetadata();
 }
 
 // ------------------------------------------------------- chapter downloads ---
