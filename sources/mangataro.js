@@ -100,17 +100,13 @@ export const mangataro = {
     const html = doc.documentElement?.innerHTML || '';
     const candidates = [...doc.querySelectorAll('img')].map(img => img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || img.getAttribute('data-original') || img.getAttribute('src') || '');
     const embedded = html.match(/(?:https?:\\?\/\\?\/[^"'\s<>]+|\/storage\/chapters\/[^"'\s<>]+)\.(?:webp|jpe?g|png)(?:\?[^"'\s<>]*)?/ig) || [];
-    const urls = [...new Set([...candidates, ...embedded].map(value => absolute(value.replace(/\\\//g, '/'), url)).filter(value => /\/storage\/chapters\/[^/]+\/\d+\.(?:webp|jpe?g|png)(?:\?|$)/i.test(value)))].sort((a, b) => Number(a.match(/\/(\d+)\./)[1]) - Number(b.match(/\/(\d+)\./)[1]));
+    const urls = [...new Set([...candidates, ...embedded].map(value => absolute(value.replace(/\\\//g, '/'), url)).filter(value => /\/storage\/chapters\/[^/]+\/[^/]+\.(?:webp|jpe?g|png)(?:\?|$)/i.test(value)))].sort((a, b) => {
+      const pageNumber = value => Number(value.match(/\/(\d+)\.(?:webp|jpe?g|png)/i)?.[1]);
+      const an = pageNumber(a), bn = pageNumber(b);
+      return Number.isFinite(an) && Number.isFinite(bn) ? an - bn : 0;
+    });
     if (!urls.length) throw new Error('MangaTaro did not expose chapter page images.');
 
-    const first = new URL(urls[0]);
-    const countEl = doc.querySelector('[data-page-count], [data-pages], [data-total-pages]');
-    const countText = countEl?.getAttribute('data-page-count') || countEl?.getAttribute('data-pages') || countEl?.getAttribute('data-total-pages') || html.match(/(?:pageCount|totalPages|total_pages|totalPage)["'\s:=]+(\d+)/i)?.[1];
-    const count = Number(countText) || 0;
-    if (count > urls.length && urls.length === 1) {
-      const match = first.pathname.match(/^(.*\/)(\d+)(\.[a-z\d]+)$/i);
-      if (match) for (let page = 2; page <= Math.min(count, 300); page++) urls.push(`${first.origin}${match[1]}${String(page).padStart(match[2].length, '0')}${match[3]}`);
-    }
     for (const page of urls) yield { url: page, referer: url };
   },
 

@@ -7,6 +7,7 @@ import Net from './net.js';
 import { sources, sourceCatalog, aggregateSourceDetails, loadSourcePages, streamSourcePages, searchAll, search as searchSource, metaLookup } from './connectors.js';
 import { makeZip, saveBlob } from './zip.js';
 import { createScope, showSnackbar } from './m3-ui.js';
+import * as M3 from './assets/m3svelte.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -363,9 +364,20 @@ async function renderDetail(sourceId, mangaId) {
       let mangaId = S.selectedSourceItems?.[source.id]?.id;
       if (!mangaId) {
         const key = title => String(title || '').normalize('NFKC').toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-        const queryResults = await searchSource(source, d.title, 1);
-        const match = (queryResults || []).find(item => key(item.title) === key(d.title));
-        if (!match) throw new Error('This source did not return an exact title match.');
+        const aliases = {
+          attackontitan: ['Shingeki no Kyojin', '進撃の巨人'],
+          shingekinokyojin: ['Attack on Titan', '進撃の巨人'],
+          bnh: ['Boku no Hero Academia', 'My Hero Academia'],
+          myheroacademia: ['Boku no Hero Academia', '僕のヒーローアカデミア'],
+        };
+        const queries = [d.title, ...(aliases[key(d.title)] || [])];
+        let match = null;
+        for (const query of queries) {
+          const queryResults = await searchSource(source, query, 1);
+          match = (queryResults || []).find(item => key(item.title) === key(d.title) || queries.some(alias => key(item.title) === key(alias)));
+          if (match) break;
+        }
+        if (!match) throw new Error('No title match found. Tried: ' + queries.join(', '));
         mangaId = match.id;
       }
       const next = await aggregateSourceDetails(source, mangaId, allSourceProviders());
@@ -686,6 +698,7 @@ async function loadReaderPages() {
   R.loading = true;
   R.pages = [];
   R.error = '';
+  R.loadingStartedAt = Date.now();
   renderReaderPages();
   try {
     for await (const page of streamPagesForChapter(R.d.chapters[R.idx])) {
@@ -698,6 +711,9 @@ async function loadReaderPages() {
     R.error = e.message || String(e);
     toast('failed to load pages: ' + R.error, 'err');
   }
+  const remainingLoadingMs = 250 - (Date.now() - R.loadingStartedAt);
+  if (remainingLoadingMs > 0) await new Promise(resolve => setTimeout(resolve, remainingLoadingMs));
+  if (S.reader !== R) return;
   R.loading = false;
   if (S.reader === R) {
     saveHistory(R.d, R.d.chapters[R.idx], R.page, R.pages.length);
@@ -711,9 +727,24 @@ function renderReaderPages() {
   const box = $('#r-pages');
   box.innerHTML = '';
   if (!R.pages.length) {
-    box.innerHTML = `<div class="r-placeholder ${R.error ? 'err' : ''}">${R.loading ? 'loading pages…' : esc(R.error || 'no pages found')}</div>`;
+    box.innerHTML = `<div class="r-placeholder ${R.error ? 'err' : ''}">${R.loading ? '<span class="reader-loading-label"></span><span class="reader-loading-animation"></span>' : esc(R.error || 'no pages found')}</div>`;
+    if (R.loading) {
+      const label = $('.reader-loading-label', box);
+      label.textContent = `Loading (${R.pages.length + 1}/${Math.max(R.pages.length + 1, 1)})`;
+      M3.mount(M3.LoadingIndicator, $('.reader-loading-animation', box), { size: 36, center: true });
+    }
     $('#r-count').textContent = '';
     return;
+  }
+  if (R.loading) {
+    const progress = document.createElement('div');
+    progress.className = 'r-placeholder reader-loading-progress';
+    progress.textContent = `Loading (${R.pages.length}/${R.pages.length})`;
+    const animation = document.createElement('span');
+    animation.className = 'reader-loading-animation';
+    progress.append(animation);
+    box.append(progress);
+    M3.mount(M3.LoadingIndicator, animation, { size: 32, center: true });
   }
   const placeholders = R.pages.map((p, i) => {
     const ph = document.createElement('div');
