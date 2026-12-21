@@ -315,9 +315,9 @@ async function renderDetail(sourceId, mangaId) {
   let historyItem = S.history[historyKey(sourceId, mangaId)];
 
   main.innerHTML = `
+    <div class="row detail-back-row"><span id="back"></span></div>
     <section class="detail">
       <div class="detail-media">
-        <div class="row detail-back-row"><span id="back"></span></div>
         <img class="cov" alt="">
         <div class="continue-reading-action"><span id="continue"></span></div>
       </div>
