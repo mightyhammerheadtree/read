@@ -51,7 +51,7 @@ function hostOf(url) {
 const TUNNEL_ONLY_HOSTS = [
   // Reader/search pages and image hosts that reject browser CORS.
   'weebcentral.com', 'fanfox.net', 'mangafox.me', 'mangatown.com',
-  'mangataro.org', 'mangataro.yachts', 'fmcdn.mangahere.com',
+  'mangataro.org', 'mangataro.yachts',
 ];
 function isTunnelOnly(url) {
   const host = hostOf(url);
