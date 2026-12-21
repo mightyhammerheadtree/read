@@ -119,12 +119,15 @@ export const mangataro = {
     }
     const html = doc.documentElement?.innerHTML || '';
     const readerRoot = doc.querySelector('#readerarea, #reader-area, .reader-area, .reader-content, .reading-content, .chapter-reader, .chapter-pages, .page-container') || doc;
-    const candidates = [...readerRoot.querySelectorAll('img')].map(img => img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || img.getAttribute('data-original') || img.getAttribute('src') || '');
+    const candidates = [...readerRoot.querySelectorAll('img, source')].flatMap(img => [
+      img.getAttribute('data-original'), img.getAttribute('data-src'), img.getAttribute('data-lazy-src'), img.getAttribute('src'),
+      ...(img.getAttribute('srcset') || '').split(',').map(value => value.trim().split(/\s+/)[0]),
+    ].filter(Boolean));
     const embedded = html.match(/(?:https?:\\?\/\\?\/[^"'\s<>]+|\/storage\/chapters\/[^"'\s<>]+)\.(?:webp|jpe?g|png)(?:\?[^"'\s<>]*)?/ig) || [];
     let urls = [...new Set([...candidates, ...embedded].map(value => absolute(value.replace(/\\\//g, '/'), url)).filter(value => /\/storage\/chapters\/[^/]+\/[^/]+\.(?:webp|jpe?g|png)(?:\?|$)/i.test(value)))];
     // The full document can contain chapter thumbnails for adjacent chapters.
-    // Keep the storage directory with the largest set of page URLs, rather than
-    // mixing images from unrelated chapter IDs.
+    // Prefer a separate image host (the site's storage CDN) and then the
+    // directory with the largest set, rather than mixing chapter IDs.
     const selectPageDirectory = values => {
       const groups = new Map();
       for (const value of values) {
@@ -134,17 +137,16 @@ export const mangataro = {
         groups.get(key).add(value);
       }
       return [...groups.values()].sort((a, b) => {
-        const count = b.size - a.size;
-        if (count) return count;
         const external = group => [...group].some(value => new URL(value).origin !== BASE);
-        return Number(external(b)) - Number(external(a));
+        const hostPreference = Number(external(b)) - Number(external(a));
+        return hostPreference || b.size - a.size;
       })[0] || new Set();
     };
     let pageGroup = selectPageDirectory(urls);
     // Some reader scripts serialize page filenames separately from the storage
     // directory; resolve only filenames actually present in the source HTML.
     const pageNames = [...html.matchAll(/["'`]((?:\.\/)?[^"'`/\\]{1,100}\.(?:webp|jpe?g|png))(?:\?[^"'`]*)?["'`]/ig)]
-      .map(match => match[1].replace(/^\.\//, ''));
+      .map(match => match[1].replace(/^\.\//, '')).filter(name => /^\d+\.(?:webp|jpe?g|png)$/i.test(name));
     const storageBase = pageGroup.values().next().value && new URL('.', pageGroup.values().next().value).href;
     if (storageBase) pageGroup = new Set([...pageGroup, ...pageNames.map(name => absolute(name, storageBase))]);
     urls = [...pageGroup].sort((a, b) => {
