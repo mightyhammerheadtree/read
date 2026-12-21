@@ -118,7 +118,7 @@ export const mangataro = {
       } : null;
     }
     const html = doc.documentElement?.innerHTML || '';
-    const readerRoot = doc.querySelector('#readerarea, #reader-area, .reader-area, .reader-content, .reading-content, .chapter-reader, .chapter-pages, .page-container') || doc;
+    const readerRoot = doc.querySelector('#chapter-images-container, #readerarea, #reader-area, .reader-area, .reader-content, .reading-content, .chapter-reader, .chapter-pages, .page-container') || doc;
     const candidates = [...readerRoot.querySelectorAll('img, source')].flatMap(img => [
       img.getAttribute('data-original'), img.getAttribute('data-src'), img.getAttribute('data-lazy-src'), img.getAttribute('src'),
       ...(img.getAttribute('srcset') || '').split(',').map(value => value.trim().split(/\s+/)[0]),

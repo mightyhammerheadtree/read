@@ -720,7 +720,10 @@ async function loadReaderPages() {
     for await (const page of streamPagesForChapter(R.d.chapters[R.idx])) {
       if (S.reader !== R) return;
       R.pages.push(page);
-      renderReaderPages();
+      // MangaTaro exposes every page URL in one chapter container. Rebuilding
+      // the whole reader per yielded URL detached in-flight image placeholders
+      // and spawned duplicate workers; render its complete page list once.
+      if (R.d.source.id !== 'mangataro') renderReaderPages();
     }
     if (!R.pages.length) throw new Error('the source returned no page images');
   } catch (e) {
