@@ -26,23 +26,32 @@ function resultTitle(anchor) {
     textOf(anchor) || img?.getAttribute('alt') || img?.getAttribute('title') || '';
 }
 
+function isPlaceholderImage(url) {
+  const path = new URL(url).pathname.toLowerCase();
+  return /(?:loading|loader|spinner|placeholder|transparent|blank|wait)/i.test(path) || /\.gif$/i.test(path);
+}
+
 function imageFromPage(doc, pageUrl) {
-  const candidates = [
+  const selectors = [
     '#image', '#image img', '#reader img', '.reader-main img', '.reader-main-wr img',
     '.comic_wraCon img', '.read_img img', '.reader img', '.manga-reader img',
-    'img[data-original]', 'img[data-src]',
+    'img[data-original]', 'img[data-src]', 'img[data-lazy-src]',
   ];
-  for (const selector of candidates) {
-    const img = doc.querySelector(selector);
-    if (!img) continue;
-    const raw = img.getAttribute('data-original') || img.getAttribute('data-src') || img.getAttribute('src');
-    const url = safeImage(raw, pageUrl);
-    if (url && /\.(?:jpe?g|png|webp|gif)(?:[?#]|$)/i.test(url)) return url;
+  const nodes = [...new Set(selectors.flatMap(selector => [...doc.querySelectorAll(selector)]))];
+  for (const img of nodes) {
+    const rawValues = ['data-original', 'data-src', 'data-lazy-src', 'data-url', 'src']
+      .map(attribute => img.getAttribute(attribute)).filter(Boolean);
+    for (const raw of rawValues) {
+      const url = safeImage(raw, pageUrl);
+      if (url && /\.(?:jpe?g|png|webp)(?:[?#]|$)/i.test(url) && !isPlaceholderImage(url)) return url;
+    }
   }
-  // Some reader templates store the page URL in inline script configuration.
+  // Reader templates sometimes expose the actual image only in inline config;
+  // ignore loader GIFs instead of treating the endless spinner as page one.
   const html = doc.documentElement?.innerHTML || '';
   const matches = html.match(/https?:\\?\/\\?\/[^"'\s<>]+?\.(?:jpe?g|png|webp|gif)(?:\?[^"'\s<>]*)?/ig) || [];
-  return matches.map(url => safeImage(url.replace(/\\\//g, '/'), pageUrl)).find(url => url && /(?:mangafox|fanfox|img|image|reader)/i.test(url)) || '';
+  return matches.map(url => safeImage(url.replace(/\\\//g, '/'), pageUrl))
+    .find(url => url && /\.(?:jpe?g|png|webp)(?:[?#]|$)/i.test(url) && !isPlaceholderImage(url) && /(?:mangafox|fanfox|img|image|reader)/i.test(url)) || '';
 }
 
 function pageCount(doc, chapterBase) {
@@ -90,12 +99,17 @@ export const mangafox = {
       const chapterUrl = absolute(anchor.getAttribute('href'), url);
       const parsed = new URL(chapterUrl);
       const match = parsed.pathname.match(/^\/manga\/([^/]+)\/(c[^/]+)\/(\d+)\.html$/i);
-      if (!match || match[1] !== slug) continue;
+      if (!match || match[1] !== slug || !/^c\d+(?:\.\d+)?$/i.test(match[2])) continue;
       const chapterId = `${parsed.origin}/manga/${match[1]}/${match[2]}/1.html`;
       if (seen.has(chapterId)) continue;
       seen.add(chapterId);
-      const rawLabel = (textOf(anchor) || anchor.getAttribute('title') || match[2]).replace(/\s+/g, ' ').trim();
+      const text = (textOf(anchor) || '').replace(/\s+/g, ' ').trim();
+      const title = (anchor.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+      const genericText = /^(?:read(?: now)?|read manga|start reading)$/i.test(text);
+      if (genericText && !title) continue;
+      const rawLabel = (genericText ? title : text) || title || match[2];
       const numberMatch = match[2].match(/^c(\d+(?:\.\d+)?)/i) || rawLabel.match(/(?:chapter|ch\.?\s*)(\d+(?:\.\d+)?)/i);
+      if (/^(?:read(?: now)?|read manga|start reading)$/i.test(rawLabel)) continue;
       const number = numberMatch ? Number(numberMatch[1]) : NaN;
       const label = /chapter|ch\.?/i.test(rawLabel) ? rawLabel : `Ch.${rawLabel.replace(/^c/i, '')}`;
       chapters.push({ id: chapterId, number, label, date: '', url: chapterId });
