@@ -39,6 +39,7 @@ function mergeMetadata(entries, preferred) {
       title: entry.detail?.title || '', cover: entry.detail?.cover || null,
       description: entry.detail?.description || '', status: entry.detail?.status || '',
     })),
+    coverCandidates: [...new Set(ordered.map(entry => entry.detail?.cover).filter(Boolean))],
   };
 }
 

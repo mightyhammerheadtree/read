@@ -49,9 +49,9 @@ function hostOf(url) {
 // Avoid the doomed native fetch (and its noisy console CORS error) and start on
 // the proxy transports directly.
 const TUNNEL_ONLY_HOSTS = [
-  // Page HTML and image CDNs known to reject cross-origin browser reads.
-  // Metadata/search APIs are intentionally omitted: try them directly first.
-  'weebcentral.com', 'fanfox.net', 'mangafox.me',
+  // Reader/search pages and image hosts that reject browser CORS.
+  'weebcentral.com', 'fanfox.net', 'mangafox.me', 'mangatown.com',
+  'mangataro.org', 'mangataro.yachts', 'fmcdn.mangahere.com',
 ];
 function isTunnelOnly(url) {
   const host = hostOf(url);
@@ -61,8 +61,8 @@ function isTunnelOnly(url) {
 // -- backend ordering & sticky success ----------------------------------------
 
 function backendChain(url, explicit) {
-  if (explicit && explicit !== 'auto') return [explicit];
-  const base = ['direct', 'pulsar', 'wisp'];
+  if (explicit && explicit !== 'auto') return explicit === 'direct' && isTunnelOnly(url) ? ['pulsar', 'wisp'] : [explicit];
+  const base = isTunnelOnly(url) ? ['pulsar', 'wisp', 'direct'] : ['direct', 'pulsar', 'wisp'];
   const chain = [];
   const s = Net._sticky.get(hostOf(url));
   if (s && base.includes(s)) chain.push(s);
