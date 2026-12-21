@@ -145,6 +145,7 @@ function route() {
   readerScope?.destroy(); readerScope = null;
   $('#reader').hidden = true;
   $('#reader-nav').hidden = true;
+  $('#main').hidden = false;
   $('.bm-topbar').classList.remove('reader-active');
   if (isDetail) renderDetail(decodeURIComponent(a || ''), decodeURIComponent(b || ''));
   else renderSearch();
@@ -665,6 +666,7 @@ function openReader(d, chapterIndex) {
   S.reader = R;
   const reader = $('#reader');
   reader.hidden = false;
+  $('#main').hidden = true;
   $('#reader-nav').hidden = false;
   $('.bm-topbar').classList.add('reader-active');
   reader.dataset.fit = R.fit;
@@ -688,6 +690,7 @@ function closeReader() {
   S.reader?.pageObserver?.disconnect();
   readerScope?.destroy(); readerScope = null;
   $('#reader').hidden = true;
+  $('#main').hidden = false;
   $('#reader-nav').hidden = true;
   $('.bm-topbar').classList.remove('reader-active');
   $('#r-pages').replaceChildren();
