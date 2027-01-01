@@ -45,7 +45,7 @@ function hostOf(url) {
 
 const TUNNEL_ONLY_HOSTS = [
   'fanfox.net', 'mangafox.me',
-  'mangatown.com', 'mangataro.org', 'mangataro.yachts',
+  'mangatown.com', 'mangataro.org', 'mangataro.yachts', 'mangapill.com', 'cdn.readdetectiveconan.com',
 ];
 function isTunnelOnly(url) {
   const host = hostOf(url);

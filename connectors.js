@@ -3,6 +3,7 @@
 import { mangatown } from './sources/mangatown.js';
 import { mangataro } from './sources/mangataro.js';
 import { mangafox } from './sources/mangafox.js';
+import { mangapill } from './sources/mangapill.js';
 import { loadChapterFromProviders, streamChapterFromProviders } from './sources/manager.js';
 import { makeMadara } from './sources/madara.js';
 import { anilist } from './sources/anilist.js';
@@ -16,9 +17,10 @@ export const BUILTIN_SOURCES = [
   { id: 'mangatown', name: 'MangaTown', engine: 'mangatown', searchable: true },
   { id: 'mangataro', name: 'MangaTaro', engine: 'mangataro', searchable: true },
   { id: 'mangafox', name: 'MangaFox', engine: 'mangafox', searchable: true },
+  { id: 'mangapill', name: 'MangaPill', engine: 'mangapill', searchable: true },
 ];
 
-const engines = { mangatown, mangataro, mangafox };
+const engines = { mangatown, mangataro, mangafox, mangapill };
 
 export function sources(customSites = []) {
   return BUILTIN_SOURCES.concat(customSites.map(s => ({
